@@ -454,9 +454,7 @@ fn picker(ui: &mut Ui, st: &mut AppState, area: Rect) {
         }
     }
     if ui.pill(wid("prayer.locate"), loc, loc_label, None, PillStyle::UtilityAccent(accent)).clicked {
-        st.settings.prayer.follow_location = true;
-        st.cmd(Command::SaveSettings);
-        close(st);
+        use_location(st);
         return;
     }
     if ui.pill(wid("prayer.done"), done, "Done", None, PillStyle::Utility).clicked || resp.cancelled {
@@ -584,6 +582,15 @@ fn choose(st: &mut AppState, place: Place) {
     st.settings.prayer.follow_location = false;
     set_place(st, place, None);
     st.settings.prayer.exact = false;
+    close(st);
+}
+
+/// Use my location: follow it, and ask Windows now, even when it was
+/// already followed (saving only asks when following is switched on).
+fn use_location(st: &mut AppState) {
+    st.settings.prayer.follow_location = true;
+    st.cmd(Command::SaveSettings);
+    st.cmd(Command::Locate);
     close(st);
 }
 
@@ -837,6 +844,20 @@ mod tests {
         choose(&mut st, bandung);
         assert_eq!(kept(&st), (Some("bandung"), false, None));
         assert_eq!(st.prayer_point(), Some((st.prayer.place.as_ref().unwrap().lat, st.prayer.place.as_ref().unwrap().lng)));
+    }
+
+    #[test]
+    fn use_my_location_asks_even_when_it_is_already_followed() {
+        let mut st = state();
+        located(&mut st, MONAS.0, MONAS.1, 30.0);
+        assert!(st.settings.prayer.follow_location);
+        st.prayer.picking = true;
+        st.cmds.clear();
+        let before = st.settings.prayer.clone();
+        use_location(&mut st);
+        assert!(st.cmds.contains(&Command::Locate) && !st.prayer.picking);
+        // Only the answer changes the place, `exact` and `point`.
+        assert_eq!(st.settings.prayer, before);
     }
 
     #[test]

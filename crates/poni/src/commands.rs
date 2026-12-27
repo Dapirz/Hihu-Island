@@ -71,6 +71,8 @@ pub enum Command {
     /// Get one of Prayer times' online city files ("ed", "near/55_-5"; the
     /// answer: `AppEvent::Cities`).
     GetCities(String),
+    /// Prayer times > Use my location: ask Windows where the PC is now.
+    Locate,
     /// Notifications.
     Notify(NotifyCmd),
     /// Open where a recent notification goes: its app (AppUserModelID) or

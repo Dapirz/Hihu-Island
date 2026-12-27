@@ -616,6 +616,12 @@ impl App {
                         services::cities::fetch(file, self.sink.clone());
                     }
                 }
+                // Already asking (the location just switched on): `locate` asks once.
+                Command::Locate => {
+                    if self.st.prayer_on() {
+                        self.locate();
+                    }
+                }
                 Command::Notify(c) => self.notify_cmd(c),
                 Command::PickLockApps => deferred.push(Deferred::Pick(Pick::LockApps)),
                 Command::PickLockKey => deferred.push(Deferred::Pick(Pick::LockKey)),
