@@ -384,9 +384,24 @@ pub struct PageUiState {
     /// mono time) for its "Copied" flash.
     pub clip_scroll: f32,
     pub clip_flash: Option<(usize, f64)>,
+    /// What the Screen time page shows, and its list's scroll.
+    pub screen_view: ScreenView,
+    pub screen_scroll: f32,
     /// The Focus page's view while it's on show (None: not decided, it opens
     /// on `pages::focus::view`'s own).
     pub focus_view: Option<crate::pages::focus::View>,
+}
+
+/// What the Screen time page shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScreenView {
+    #[default]
+    Today,
+    /// An earlier day of the seven, as days since 1970-01-01, so midnight
+    /// doesn't put another day in its place.
+    Day(i64),
+    /// The seven days added up.
+    Week,
 }
 
 /// Where finding the PC's place stands.
@@ -528,7 +543,7 @@ pub struct AppState {
     /// running total), and the apps' icons by key.
     pub screen: poni_core::screentime::Usage,
     pub screen_live: Option<ScreenLive>,
-    pub screen_icons: std::collections::HashMap<String, crate::gfx::Image>,
+    pub screen_icons: std::collections::HashMap<String, Option<crate::gfx::Image>>,
     /// The Clipboard add-on's history.
     pub clip: poni_core::cliphist::ClipHistory,
     /// The Clipboard page's thumbnails by picture id, only while the page is

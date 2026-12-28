@@ -58,8 +58,7 @@ use crate::paths;
 use crate::png;
 use crate::state::{
     AppState, CityFile, Hud, HudKind, InlineAction, Locate, LyricsState, LyricsStatus, MediaSession, Notice, NoticeAction,
-    PowerState, PrayerState, VolumeState,
-};
+    PowerState, PrayerState, VolumeState, ScreenView};
 use crate::ui::wid;
 use poni_core::addons::{Status as AddonStatus, JAPANESE_READINGS, PRAYER_TIMES, SCRIPT_READER};
 use poni_core::notifications::NotificationSettings;
@@ -588,6 +587,11 @@ enum Scene {
     AuroraCustom,
     AuroraCustomPage,
     AuroraTealPage,
+    /// The Screen time page over a made-up week.
+    ScreenToday,
+    ScreenDay,
+    ScreenWeek,
+    ScreenScrolled,
     AuroraTeal,
 }
 
@@ -654,7 +658,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 108] = [
+const SCENES: [Scene; 112] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -799,6 +803,12 @@ const SCENES: [Scene; 108] = [
     Scene::TimerHour,
     Scene::TimerHourMusic,
     Scene::BothClocks,
+    // The Screen time page: today, an earlier day, the seven days and the
+    // list scrolled.
+    Scene::ScreenToday,
+    Scene::ScreenDay,
+    Scene::ScreenWeek,
+    Scene::ScreenScrolled,
 ];
 
 /// Aurora runs only, after [`SCENES`]: the colour of a day, a custom one and a
@@ -916,6 +926,10 @@ impl Scene {
             Scene::AuroraTealPage => "page-aurora-teal".into(),
             Scene::AuroraTeal => "aurora-teal".into(),
             Scene::PrayerLong => "prayer-countdown-long".into(),
+            Scene::ScreenToday => "page-screentime".into(),
+            Scene::ScreenDay => "page-screentime-day".into(),
+            Scene::ScreenWeek => "page-screentime-week".into(),
+            Scene::ScreenScrolled => "page-screentime-scrolled".into(),
         }
     }
 
@@ -941,6 +955,7 @@ impl Scene {
             Scene::ClipPictures | Scene::ClipPicturesEnd | Scene::ClipEmpty => Some(PageKind::Clipboard),
             Scene::KaraokePage => Some(PageKind::Media),
             Scene::AuroraCustomPage | Scene::AuroraTealPage => Some(PageKind::Today),
+            Scene::ScreenToday | Scene::ScreenDay | Scene::ScreenWeek | Scene::ScreenScrolled => Some(PageKind::Screentime),
             _ => None,
         }
     }
@@ -2495,6 +2510,7 @@ impl SelfTest {
                 clock::hold_local(Some(LocalDateTime { year: 2026, month: 12, day: 28, hour: 10, minute: 8, second: 0 }));
             }
         }
+        seed_screentime(st, scene, self.theme);
         seed_notifications(st, scene);
         if scene.media_playing() {
             st.lyrics.wants_ja_readings = self.lyrics.wants_ja_readings || matches!(scene, Scene::JaOffer | Scene::JaGetting);
@@ -3178,6 +3194,14 @@ impl SelfTest {
             let shown = app.st.clip_thumbs.values().filter(|t| t.is_some()).count();
             checks.push(check("clip-pictures", n == 3 && shown == 3, format!("{n} pictures, {shown} thumbnails kept")));
         }
+        if scene.page() == Some(PageKind::Screentime) {
+            let bars = (0..7).filter(|&i| app.selftest_hit_center(crate::ui::wid_n("screen.day", i)).is_some()).count();
+            let back = app.selftest_hit_center(wid("screen.back")).is_some();
+            let scroll = app.st.ui.screen_scroll;
+            let want_back = matches!(scene, Scene::ScreenDay | Scene::ScreenWeek);
+            let ok = bars == 7 && back == want_back && (scroll > 0.0) == (scene == Scene::ScreenScrolled);
+            checks.push(check("screen-time", ok, format!("{bars} bars, back {back}, scrolled {scroll:.0} DIP")));
+        }
         if scene == Scene::TaskDuePicker {
             let at = app.selftest_hit_center(crate::ui::wid_n("tasks.pick.quick", 1));
             checks.push(check("due-picker", at.is_some(), format!("Tomorrow {}", if at.is_some() { "there" } else { "missing" })));
@@ -3518,6 +3542,51 @@ fn seed_clocks(st: &mut AppState, scene: Scene, now: f64) {
             st.stopwatch.pause(now);
         }
     }
+}
+
+/// The Screen time page's scenes: a made-up week on a set date, today and
+/// six days before it (one with nothing). The add-on is off elsewhere.
+fn seed_screentime(st: &mut AppState, scene: Scene, theme: Theme) {
+    let on = scene.page() == Some(PageKind::Screentime);
+    st.addons.insert(poni_core::addons::SCREEN_TIME.id, if on { AddonStatus::Ready } else { AddonStatus::Off });
+    st.screen = Default::default();
+    st.screen_live = None;
+    if !on {
+        crate::pages::screentime::reset(st);
+        return;
+    }
+    // (A Diorama run holds its own date.)
+    if theme != Theme::Diorama {
+        clock::hold_local(Some(LocalDateTime { year: 2026, month: 12, day: 28, hour: 16, minute: 30, second: 0 }));
+    }
+    let today = clock::local_shown();
+    // Minutes per app, six days ago first.
+    const APPS: [(&str, &str, [u64; 7]); 10] = [
+        ("chrome.exe", "Google Chrome", [95, 140, 0, 60, 180, 75, 130]),
+        ("code.exe", "Visual Studio Code", [210, 180, 0, 20, 240, 160, 95]),
+        ("spotify.exe", "Spotify", [30, 25, 0, 90, 15, 40, 55]),
+        ("discord.exe", "Discord", [40, 20, 0, 75, 35, 10, 45]),
+        ("explorer.exe", "File Explorer", [12, 8, 0, 5, 20, 6, 14]),
+        ("winword.exe", "Microsoft Word", [0, 65, 0, 0, 30, 0, 25]),
+        ("steam.exe", "Steam", [0, 0, 0, 150, 0, 90, 0]),
+        ("notepad.exe", "Notepad", [5, 0, 0, 2, 4, 3, 9]),
+        ("vlc.exe", "VLC media player", [0, 0, 0, 110, 0, 0, 0]),
+        ("paint.exe", "Paint", [0, 0, 0, 0, 7, 0, 4]),
+    ];
+    for (key, name, minutes) in APPS {
+        for (i, m) in minutes.iter().enumerate() {
+            st.screen.add(&today.add_days(i as i64 - 6).day_key(), key, name, "", m * 60);
+        }
+    }
+    st.ui.screen_view = match scene {
+        // Three days back.
+        Scene::ScreenDay => ScreenView::Day(days_from_civil(today.year, today.month, today.day) - 3),
+        Scene::ScreenWeek => ScreenView::Week,
+        _ => ScreenView::Today,
+    };
+    // Set here, not reset: this runs again before the picture, and the
+    // list is on its way there.
+    st.ui.screen_scroll = if scene == Scene::ScreenScrolled { 1000.0 } else { 0.0 };
 }
 
 fn seed_clipboard(st: &mut AppState, scene: Scene) {

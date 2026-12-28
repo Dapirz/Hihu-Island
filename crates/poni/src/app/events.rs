@@ -81,7 +81,7 @@ impl App {
             }
             AppEvent::MicToggled(muted) => self.mic_toggled(muted),
             AppEvent::ScreenIcon(key, img) => {
-                self.st.screen_icons.insert(key, img);
+                self.st.screen_icons.insert(key, Some(img));
                 self.request_frame();
             }
             AppEvent::ClipboardText(t) => {

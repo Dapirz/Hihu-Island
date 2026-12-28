@@ -649,8 +649,6 @@ pub struct App {
     snoozed: Vec<(i64, String, String, Option<u64>, u64)>,
     /// screentime.json could be read (or wasn't there): it may be saved.
     screen_writable: bool,
-    /// The apps whose icons were asked for since Screen time came on.
-    icons_asked: std::collections::HashSet<String>,
     /// The event or task the reminder on show is for (its "10 min").
     reminded: u64,
 }
@@ -828,7 +826,6 @@ impl App {
             media_wait: None,
             media_let: None,
             snoozed: Vec::new(),
-            icons_asked: Default::default(),
             reminded: 0,
             screen_writable: true,
         })

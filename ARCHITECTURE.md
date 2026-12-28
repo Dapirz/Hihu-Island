@@ -43,7 +43,7 @@ Keep it light (see AGENTS.md): nothing runs at rest unless its feature is on.
 | `state.rs`, `events.rs`, `commands.rs` | the shared contracts |
 | `activities.rs`, `smoke.rs`, `glass.rs`, `pill/` | the closed island and the themes |
 | `idle_row.rs` | the idle island as a row of what was picked (time, network, date, next prayer, battery) |
-| `pages/` | the open island, one file per page (`card.rs` is a helper) |
+| `pages/` | the open island, one file per page (`card.rs` and `scroll.rs` are helpers) |
 | `gfx.rs`, `ui.rs`, `island.rs`, `window.rs`, `icons.rs`, `logo.rs`, `clock.rs` | rendering, widgets, the outline, windows and the frame clock |
 | `settings_window.rs`, `settings_host.rs` | the Settings window's content, and its window |
 | `services/` | everything that talks to Windows or the network |

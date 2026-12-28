@@ -74,7 +74,29 @@ impl Usage {
     /// `day`'s apps, most time first (ties by name).
     pub fn apps(&self, day: &str) -> Vec<(String, AppTime)> {
         let mut v: Vec<(String, AppTime)> = self.days.get(day).map(|m| m.iter().map(|(k, a)| (k.clone(), a.clone())).collect()).unwrap_or_default();
-        v.sort_by(|a, b| b.1.secs.cmp(&a.1.secs).then_with(|| a.1.name.cmp(&b.1.name)));
+        sort_apps(&mut v);
+        v
+    }
+
+    /// Each app's time added up over `days`, most first. Its name and path
+    /// are the newest day's that has one.
+    pub fn span_apps(&self, days: &[String]) -> Vec<(String, AppTime)> {
+        let mut sum: BTreeMap<&str, AppTime> = BTreeMap::new();
+        // The map goes by date, so a later day's name wins.
+        for (_, apps) in self.days.iter().filter(|(d, _)| days.contains(d)) {
+            for (key, a) in apps {
+                let s = sum.entry(key).or_default();
+                s.secs += a.secs;
+                if !a.name.is_empty() {
+                    s.name.clone_from(&a.name);
+                }
+                if !a.path.is_empty() {
+                    s.path.clone_from(&a.path);
+                }
+            }
+        }
+        let mut v: Vec<(String, AppTime)> = sum.into_iter().map(|(k, a)| (k.to_string(), a)).collect();
+        sort_apps(&mut v);
         v
     }
 
@@ -82,6 +104,11 @@ impl Usage {
     pub fn total(&self, day: &str) -> u64 {
         self.days.get(day).map_or(0, |m| m.values().map(|a| a.secs).sum())
     }
+}
+
+/// Most time first, ties by name.
+pub fn sort_apps(apps: &mut [(String, AppTime)]) {
+    apps.sort_by(|a, b| b.1.secs.cmp(&a.1.secs).then_with(|| a.1.name.cmp(&b.1.name)));
 }
 
 /// "3h 24m", "45m", "under a minute" (`secs` 0: "0m").
@@ -112,6 +139,23 @@ mod tests {
         assert_eq!(apps[1].1.path, "C:\\chrome.exe", "a later stretch without a path keeps the one known");
         assert_eq!(u.total("2026-11-23"), 2100);
         assert_eq!(u.total("2026-11-21"), 0);
+    }
+
+    #[test]
+    fn days_add_up_per_app() {
+        let mut u = Usage::default();
+        u.add("2026-11-21", "a.exe", "Old name", "C:\\old.exe", 100);
+        u.add("2026-11-22", "a.exe", "New name", "", 50);
+        u.add("2026-11-22", "b.exe", "B", "", 120);
+        u.add("2026-11-23", "b.exe", "B", "", 40);
+        u.add("2026-11-20", "c.exe", "Not asked for", "", 900);
+        // Asked for newest first: the newest day's name still wins.
+        let days = ["2026-11-23", "2026-11-22", "2026-11-21"].map(String::from);
+        let apps = u.span_apps(&days);
+        assert_eq!(apps.iter().map(|(k, a)| (k.as_str(), a.secs)).collect::<Vec<_>>(), [("b.exe", 160), ("a.exe", 150)]);
+        assert_eq!(apps[1].1.name, "New name");
+        assert_eq!(apps[1].1.path, "C:\\old.exe", "the newest day that knows the path");
+        assert!(u.span_apps(&[]).is_empty());
     }
 
     #[test]

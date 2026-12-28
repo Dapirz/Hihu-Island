@@ -18,6 +18,12 @@ use poni_core::names::fmt_bytes;
 use poni_core::svgpath::Seg;
 use std::cell::{Cell, RefCell};
 
+use super::scroll::{fade_edge, Glide, FADE_H};
+
+thread_local! {
+    static GLIDE: Glide = const { Glide::new() };
+}
+
 /// Summary row: item count on the left, Clear / Undo on the right.
 const HEAD_H: f32 = PILL_SMALL;
 const HEAD_GAP: f32 = 8.0;
@@ -42,8 +48,6 @@ const MIN_H: f32 = 150.0;
 /// Right-hand zone of a row: age, pin badge, hover actions or "Copied".
 const TRAIL_W: f32 = 72.0;
 const ACTION: f32 = 26.0;
-/// Height of the fade drawn where the list is clipped.
-const FADE_H: f32 = 16.0;
 /// DIPs scrolled per wheel notch.
 const WHEEL_STEP: f32 = PITCH * 1.5;
 const FLASH_SECS: f64 = 0.8;
@@ -168,7 +172,7 @@ fn draw_list(ui: &mut Ui, st: &mut AppState, list: Rect, card: Option<(Rect, f32
         }
     }
     st.ui.clip_scroll = st.ui.clip_scroll.clamp(0.0, max_scroll);
-    let scroll = smooth_scroll(ui, st.ui.clip_scroll, max_scroll);
+    let scroll = GLIDE.with(|g| g.step(ui, st.ui.clip_scroll, max_scroll));
 
     // Copied flash: active for FLASH_SECS, then cleared (and the animation stops).
     let now = ui.now;
@@ -464,52 +468,6 @@ pub fn forget_undo() {
 }
 
 // ------------------------------------------------------------------ helpers
-
-thread_local! {
-    /// Displayed (animated) scroll offset and the time it was last drawn.
-    static SCROLL_ANIM: Cell<(f32, f64)> = const { Cell::new((0.0, f64::NEG_INFINITY)) };
-}
-
-/// Ease the drawn scroll offset towards `target`; frames are requested only
-/// while it is still moving.
-fn smooth_scroll(ui: &mut Ui, target: f32, max_scroll: f32) -> f32 {
-    let now = ui.now;
-    SCROLL_ANIM.with(|cell| {
-        let (prev, last) = cell.get();
-        // After an idle gap (the frame clock was parked) step as if one frame passed.
-        let dt = if now > last { (now - last).min(1.0 / 30.0) as f32 } else { 0.0 };
-        let mut pos = prev.clamp(0.0, max_scroll);
-        pos += (target - pos) * (1.0 - (-dt * 18.0).exp());
-        if (target - pos).abs() < 0.5 {
-            pos = target;
-        } else {
-            ui.request_anim();
-        }
-        cell.set((pos, now));
-        pos
-    })
-}
-
-/// A gradient of the island's ground over `r`, so content reads as fading
-/// out. Opaque-ish at the outer edge, transparent at the inner one.
-fn fade_edge(ui: &mut Ui, r: Rect, outer_is_top: bool, strength: f32) {
-    if strength <= 0.01 || r.h <= 0.0 {
-        return;
-    }
-    const STEPS: usize = 8;
-    const EDGE: f32 = 0.94;
-    // Nested bands that all touch the outer edge (no seams at fractional
-    // scales). Band k covers the outer (k+1)/STEPS of the fade; per-band alphas
-    // make the composite fall off linearly towards the inner edge.
-    let target = |j: usize| EDGE * strength * (STEPS - j) as f32 / STEPS as f32;
-    for k in (0..STEPS).rev() {
-        let below = if k + 1 < STEPS { target(k + 1) } else { 0.0 };
-        let a = 1.0 - (1.0 - target(k)) / (1.0 - below);
-        let depth = r.h * (k + 1) as f32 / STEPS as f32;
-        let band = if outer_is_top { Rect::new(r.x, r.y, r.w, depth) } else { Rect::new(r.x, r.bottom() - depth, r.w, depth) };
-        ui.c.fill_ground(band, a);
-    }
-}
 
 fn snap(v: f32, scale: f32) -> f32 {
     (v * scale).round() / scale

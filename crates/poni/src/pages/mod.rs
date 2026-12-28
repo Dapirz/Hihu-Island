@@ -13,6 +13,7 @@ pub mod addons;
 pub mod card;
 pub mod clipboard;
 pub mod screentime;
+mod scroll;
 pub mod focus;
 pub mod media;
 pub mod notifications;

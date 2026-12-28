@@ -37,7 +37,7 @@ impl App {
         self.st.screen = poni_core::screentime::Usage::default();
         self.st.screen_live = None;
         self.st.screen_icons.clear();
-        self.icons_asked.clear();
+        crate::pages::screentime::reset(&mut self.st);
         self.screen_dirty = false;
         // A save still in flight must not bring the file back: it stands down
         // (the ticket moved on) and the delete waits for one that's writing.
@@ -213,13 +213,9 @@ impl App {
         }
     }
 
-    /// The Screen time page's apps without an icon yet: each program's,
-    /// once, on a thread of its own.
+    /// The icons the Screen time page asked for (once each), on a thread of
+    /// their own.
     pub(super) fn screen_icons(&mut self, list: Vec<(String, String)>) {
-        let list: Vec<(String, String)> = list.into_iter().filter(|(k, _)| self.icons_asked.insert(k.clone())).collect();
-        if list.is_empty() {
-            return;
-        }
         let sink = self.sink.clone();
         let _ = std::thread::Builder::new().name("poni-screen-icons".into()).spawn(move || {
             for (key, path) in list {
