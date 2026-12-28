@@ -579,6 +579,8 @@ pub struct App {
     /// Notifications' listener while it is on; None while it's
     /// off, in the download (no package identity) and in the self-test.
     notify: Option<services::notifications::Listener>,
+    /// Windows' Do not disturb, watched only while it's followed.
+    dnd: Option<services::notifications::DndWatch>,
     /// Windows' own pop-ups hidden for the apps the island shows.
     banners: services::banners::Banners,
     /// The keyboard layout last shown (or found), and the screen's
@@ -795,6 +797,7 @@ impl App {
             laid_spot: None,
             grab: None,
             notify: None,
+            dnd: None,
             banners: services::banners::Banners::load(),
             keyboard_layout: None,
             brightness: None,

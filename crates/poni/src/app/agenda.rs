@@ -17,6 +17,8 @@ impl App {
         if self.session_locked || self.display_off || self.selftest.is_some() {
             return;
         }
+        // Do not disturb may have ended with nobody there.
+        self.say_quiet_summary();
         self.st.unix = clock::unix_now();
         self.st.clip.prune(self.st.unix, self.st.settings.clipboard_keep_s);
         self.clip_schedule();

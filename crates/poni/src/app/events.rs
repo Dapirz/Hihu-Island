@@ -535,6 +535,7 @@ impl App {
             if p == PageKind::Notifications {
                 // Looked at: the badge goes.
                 self.st.recent_unseen = 0;
+                self.st.quiet.seen();
             }
         }
     }

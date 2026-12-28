@@ -533,6 +533,8 @@ pub struct AppState {
     /// since the list was last looked at (the badge).
     pub recent: std::collections::VecDeque<Recent>,
     pub recent_unseen: u32,
+    /// Windows' Do not disturb, while it's followed, and what it held back.
+    pub quiet: poni_core::notifications::Quiet,
     /// The Ping add-on's last echo: None before one came back, then its
     /// round trip in ms or None (lost).
     pub ping: Option<Option<u32>>,
@@ -638,6 +640,7 @@ impl AppState {
             notice_photo: None,
             recent: Default::default(),
             recent_unseen: 0,
+            quiet: Default::default(),
             ping: None,
             ping_history: std::collections::VecDeque::new(),
             net_speed: None,

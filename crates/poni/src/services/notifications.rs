@@ -13,6 +13,9 @@
 //! `NotifyEvent::Access`, which the app hands back to [`Listener::follow`]. Nothing polls and no thread of ours waits, so it
 //! costs nothing at rest; nothing is written down
 //! (`poni_core::notifications` decides what the notice says).
+//!
+//! [`DndWatch`] is the other half: Windows' Do not disturb, for Follow Do
+//! not disturb. It needs no package and no permission.
 
 use crate::events::{AppEvent, EventSink};
 use crate::state::NotifyAccess;
@@ -20,7 +23,11 @@ use poni_core::notifications::Seen;
 use windows::core::Result;
 use windows::Foundation::{AsyncOperationCompletedHandler, AsyncStatus, EventRegistrationToken, TypedEventHandler};
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
-use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification, UserNotificationChangedEventArgs, UserNotificationChangedKind};
+use std::sync::{Arc, Mutex, MutexGuard};
+use windows::UI::Notifications::{
+    KnownNotificationBindings, NotificationKinds, ToastNotificationManager, ToastNotificationManagerForUser, ToastNotificationMode, UserNotification, UserNotificationChangedEventArgs,
+    UserNotificationChangedKind,
+};
 
 /// What the listener tells the UI thread.
 #[derive(Debug)]
@@ -32,6 +39,8 @@ pub enum NotifyEvent {
     Apps(Vec<(String, String)>),
     /// A new notification.
     Seen(Seen),
+    /// Windows' Do not disturb is on (or priority only, alarms only) or off.
+    Dnd(bool),
     /// Who a notification is from, as its own picture (its id): the
     /// sender's photo for the card, where the toast has one on the PC.
     Photo(u32, crate::gfx::Image),
@@ -203,6 +212,11 @@ impl Listener {
         }
     }
 
+    /// The app's logo alone, for one that only goes in the recent list.
+    pub fn logo(&self, app_id: &str) {
+        fetch_logo(app_id.to_string(), self.sink.clone());
+    }
+
     /// A notification the island shows: fetch its app's logo (once per app)
     /// and its sender's picture, each on a thread of its own.
     pub fn pictures(&self, app_id: &str, id: u32) {
@@ -225,6 +239,98 @@ impl Drop for Listener {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Watches Windows' Do not disturb (`NotificationMode`) until dropped: it
+/// says how it is once, then at each change. Windows' event, no polling; a
+/// thread only for the first read, which takes some 20 ms.
+pub struct DndWatch(Arc<Mutex<Watch>>);
+
+#[derive(Default)]
+struct Watch {
+    stopped: bool,
+    hooked: Option<(ToastNotificationManagerForUser, EventRegistrationToken)>,
+}
+
+type Tell = Arc<dyn Fn(bool) + Send + Sync>;
+
+impl DndWatch {
+    pub fn start(tell: impl Fn(bool) + Send + Sync + 'static) -> Self {
+        let watch: Arc<Mutex<Watch>> = Default::default();
+        let (theirs, tell): (_, Tell) = (watch.clone(), Arc::new(tell));
+        let spawned = std::thread::Builder::new().name("poni-notify-dnd".into()).spawn(move || {
+            if let Err(e) = hook(&theirs, tell) {
+                // Windows before 11 has no such property: Do not disturb
+                // then counts as off.
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| crate::pinfo!("notifications: Do not disturb can't be followed: {e}"));
+            }
+        });
+        if let Err(e) = spawned {
+            crate::pwarn!("notifications: no thread to read Do not disturb on: {e}");
+        }
+        Self(watch)
+    }
+
+    /// Take the handler off (one still being put on takes itself off).
+    fn stop(&mut self) -> Result<()> {
+        let hooked = {
+            let mut w = locked(&self.0);
+            w.stopped = true;
+            w.hooked.take()
+        };
+        // Outside the lock: a change being handled may be waiting for it.
+        match hooked {
+            Some((manager, token)) => manager.RemoveNotificationModeChanged(token),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for DndWatch {
+    fn drop(&mut self) {
+        if let Err(e) = self.stop() {
+            crate::pwarn!("notifications: leaving Do not disturb failed: {e}");
+        }
+    }
+}
+
+fn locked(watch: &Mutex<Watch>) -> MutexGuard<'_, Watch> {
+    watch.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Listen for changes, then read how it is now.
+fn hook(watch: &Arc<Mutex<Watch>>, tell: Tell) -> Result<()> {
+    // The object and its event live in the multithreaded apartment, which
+    // must outlast this short thread: held once, for the rest of the run.
+    static MTA: std::sync::Once = std::sync::Once::new();
+    MTA.call_once(|| {
+        if let Err(e) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            crate::pwarn!("notifications: no apartment to keep: {e}");
+        }
+    });
+    let manager = ToastNotificationManager::GetDefault()?;
+    // Read and told under the lock, so an older answer never follows a newer.
+    let say = |w: &Watch, m: &ToastNotificationManagerForUser, tell: &Tell| -> Result<()> {
+        if !w.stopped {
+            tell(m.NotificationMode()? != ToastNotificationMode::Unrestricted);
+        }
+        Ok(())
+    };
+    let (weak, theirs) = (Arc::downgrade(watch), tell.clone());
+    let token = manager.NotificationModeChanged(&TypedEventHandler::<ToastNotificationManagerForUser, windows::core::IInspectable>::new(move |sender, _| {
+        if let (Some(watch), Some(sender)) = (weak.upgrade(), sender.as_ref()) {
+            say(&locked(&watch), sender, &theirs)?;
+        }
+        Ok(())
+    }))?;
+    let mut w = locked(watch);
+    if w.stopped {
+        drop(w);
+        return manager.RemoveNotificationModeChanged(token);
+    }
+    w.hooked = Some((manager.clone(), token));
+    say(&w, &manager, &tell)
 }
 
 /// Windows' status as the page shows it; `asked`: the answer to our
@@ -340,4 +446,28 @@ pub fn describe() -> std::result::Result<String, String> {
     }
     let status = UserNotificationListener::Current().and_then(|l| l.GetAccessStatus()).map_err(|e| format!("packaged: listener unavailable: {e}"))?;
     Ok(format!("packaged: Windows says {:?}", access_of(status, false)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run by hand on Windows 11 (`--ignored`): the handler goes on and comes
+    /// off, from an apartment like the UI thread's. Nothing is changed, so a
+    /// change being heard is not tested.
+    #[test]
+    #[ignore]
+    fn do_not_disturb_can_be_followed_and_left() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watch = DndWatch::start(move |on| {
+            let _ = tx.send(on);
+        });
+        let on = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("Windows says how it is");
+        println!("Do not disturb on: {on}");
+        assert!(locked(&watch.0).hooked.is_some(), "listening");
+        watch.stop().expect("the handler comes off");
+        assert!(locked(&watch.0).hooked.is_none());
+    }
 }

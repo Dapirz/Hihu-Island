@@ -236,9 +236,21 @@ fn seed_notifications(st: &mut AppState, scene: Scene) {
     st.notify_access = match scene {
         Scene::NotifyAsk => NotifyAccess::Ask,
         Scene::NotifyNoPackage => NotifyAccess::NoPackage,
-        Scene::Page(PageKind::Notifications) | Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot => NotifyAccess::Allowed,
+        Scene::Page(PageKind::Notifications) | Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot | Scene::NotifyDnd | Scene::DndSummary => NotifyAccess::Allowed,
         _ => NotifyAccess::Unknown,
     };
+    st.quiet = Default::default();
+    st.recent.clear();
+    st.recent_unseen = 0;
+    if scene == Scene::NotifyDnd {
+        st.quiet.set(true);
+        for (app_id, app, title, text, ago) in [
+            ("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "WhatsApp", "Mom", "Dinner at 7 tonight?", 40),
+            ("Telegram.TelegramDesktop", "Telegram", "Design team", "Rina: the deck is up", 900),
+        ] {
+            st.recent.push_back(crate::state::Recent { app_id: app_id.into(), id: 0, app: app.into(), title: title.into(), text: text.into(), at: st.unix - ago });
+        }
+    }
     let n = &mut st.settings.notifications;
     *n = NotificationSettings::default();
     if scene == Scene::Page(PageKind::Notifications) {
@@ -547,6 +559,10 @@ enum Scene {
     /// island, and on the Music page where the line wraps.
     KaraokeClosed,
     KaraokePage,
+    /// Do not disturb: the Notifications page while it's on, and the notice
+    /// once it's off.
+    NotifyDnd,
+    DndSummary,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -612,7 +628,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 95] = [
+const SCENES: [Scene; 97] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -741,6 +757,9 @@ const SCENES: [Scene; 95] = [
     // Karaoke's fill through a line and its readings.
     Scene::KaraokeClosed,
     Scene::KaraokePage,
+    // Following Windows' Do not disturb.
+    Scene::NotifyDnd,
+    Scene::DndSummary,
 ];
 
 impl Scene {
@@ -765,6 +784,8 @@ impl Scene {
             Scene::ClipEmpty => "page-clipboard-empty".into(),
             Scene::KaraokeClosed => "media-karaoke-reading".into(),
             Scene::KaraokePage => "page-media-karaoke".into(),
+            Scene::NotifyDnd => "page-notifications-dnd".into(),
+            Scene::DndSummary => "dnd-summary-notice".into(),
             Scene::Page(p) => format!("page-{}", p.key()),
             Scene::ShelfDrop => "page-shelf-drop".into(),
             Scene::ShelfEmpty => "page-shelf-empty".into(),
@@ -853,7 +874,7 @@ impl Scene {
             Scene::JaOffer | Scene::JaGetting => Some(PageKind::Media),
             Scene::PrayerPicker | Scene::PrayerPickerWorld | Scene::PrayerWorld | Scene::PrayerMuhammadiyah | Scene::PrayerPickerFollow | Scene::PrayerPickerPoint => Some(PageKind::Prayer),
             Scene::ScriptReading => Some(PageKind::Script),
-            Scene::NotifyAsk | Scene::NotifyNoPackage => Some(PageKind::Notifications),
+            Scene::NotifyAsk | Scene::NotifyNoPackage | Scene::NotifyDnd => Some(PageKind::Notifications),
             Scene::IslandOpenAtEdge | Scene::LyricsOther | Scene::LyricsOtherLooking | Scene::LyricsBrowse => Some(PageKind::Media),
             Scene::TaskDuePicker => Some(PageKind::Tasks),
             Scene::TodayRepeat => Some(PageKind::Today),
@@ -2316,6 +2337,7 @@ impl SelfTest {
                 let choices = NotificationSettings { text: scene != Scene::MessageHidden, ..Default::default() };
                 crate::pages::notifications::message_notice(&sample_message(), &choices, st.accent, now).map(|n| Notice { until, ..n })
             }
+            Scene::DndSummary => Some(Notice { until, ..crate::pages::notifications::summary_notice(3, st.accent, now) }),
             _ => None,
         };
         // Add-ons: what the page shows (settings stay as they are, so the worker downloads nothing).
@@ -2356,7 +2378,7 @@ impl SelfTest {
         // Notifications (on by default, but only in the Store copy: the self-test
         // runs the download): as the Store copy for its page, its notices and
         // the Settings scene with its chip.
-        st.notify_can = scene.page() == Some(PageKind::Notifications) || matches!(scene, Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot | Scene::SettingsTabsStore);
+        st.notify_can = scene.page() == Some(PageKind::Notifications) || matches!(scene, Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot | Scene::SettingsTabsStore | Scene::DndSummary);
         // The PC's own clock (a Diorama run holds its own after this).
         clock::hold_local(None);
         seed_notifications(st, scene);

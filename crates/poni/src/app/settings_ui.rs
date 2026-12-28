@@ -390,6 +390,9 @@ impl App {
                 self.stop_notify();
             }
         }
+        if before.notifications.follow_dnd != self.st.settings.notifications.follow_dnd {
+            self.sync_dnd();
+        }
         // Windows' brightness pop-up: back when it's no longer kept away.
         let osd = |s: &Settings| (s.hud_brightness || s.hud_volume) && s.hud_hide_windows_brightness;
         if osd(before) && !osd(&self.st.settings) && self.selftest.is_none() {

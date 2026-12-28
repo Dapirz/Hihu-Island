@@ -5,7 +5,10 @@ use super::*;
 impl App {
     pub(super) fn show_held_notice(&mut self, now: f64) {
         if let Some((mut n, at)) = self.st.held.take() {
-            if now - at <= crate::state::HELD_MAX_S {
+            // Another app's card held from before Do not disturb came on
+            // stays in the recent list only.
+            let quiet = self.st.quiet.on() && matches!(n.action, Some(NoticeAction::OpenApp(..)));
+            if !quiet && now - at <= crate::state::HELD_MAX_S {
                 n.until = now + crate::state::NOTICE_S;
                 self.st.notice = Some(n);
             }
@@ -21,6 +24,7 @@ impl App {
         if self.notify.is_none() {
             self.notify = services::notifications::Listener::start(self.sink.clone(), ask);
         }
+        self.sync_dnd();
     }
 
     /// Off: stop listening (dropping the listener stops it), and Windows'
@@ -29,6 +33,31 @@ impl App {
         self.notify = None;
         self.st.notify_access = NotifyAccess::Unknown;
         self.sync_banners();
+        self.sync_dnd();
+    }
+
+    /// Do not disturb is watched while Notifications listens and follows it.
+    pub(super) fn sync_dnd(&mut self) {
+        let want = self.notify.is_some() && self.st.notifications_on() && self.st.settings.notifications.follow_dnd && self.selftest.is_none();
+        if !want {
+            self.dnd = None;
+            self.st.quiet = Default::default();
+        } else if self.dnd.is_none() {
+            let sink = self.sink.clone();
+            self.dnd = Some(services::notifications::DndWatch::start(move |on| sink.send(AppEvent::Notify(NotifyEvent::Dnd(on)))));
+        }
+    }
+
+    /// Say once how many came while Do not disturb was on, when someone is
+    /// there to see it (also asked on unlock and when the display wakes).
+    pub(super) fn say_quiet_summary(&mut self) {
+        if self.session_locked || self.display_off {
+            return;
+        }
+        if let Some(n) = self.st.quiet.take_summary() {
+            let notice = pages::notifications::summary_notice(n, self.st.accent, self.st.now);
+            self.st.show_or_hold(notice, self.fullscreen_hidden);
+        }
     }
 
     /// Windows' pop-ups hidden for exactly the apps the island shows, while
@@ -88,6 +117,14 @@ impl App {
                 }
                 self.sync_banners();
             }
+            NotifyEvent::Dnd(on) => {
+                // One already on its way when the watch ended says nothing.
+                if self.dnd.is_some() {
+                    pinfo!("notifications: Do not disturb {}", if on { "on" } else { "off" });
+                    self.st.quiet.set(on);
+                    self.say_quiet_summary();
+                }
+            }
             NotifyEvent::Photo(id, img) => {
                 if id == self.st.notice_card_id {
                     self.st.notice_photo = Some(img);
@@ -115,8 +152,16 @@ impl App {
                     let title = n.title.clone();
                     self.st.recent.push_front(crate::state::Recent { app_id: seen.app_id.clone(), id: seen.id, app: seen.app.clone(), title, text: n.subtitle.clone(), at: self.st.unix });
                     self.st.recent.truncate(pages::notifications::KEEP);
-                    if !(self.expanded && self.st.page == PageKind::Notifications) {
+                    let looking = self.expanded && self.st.page == PageKind::Notifications;
+                    if !looking {
                         self.st.recent_unseen = self.st.recent_unseen.saturating_add(1);
+                    }
+                    // Do not disturb: listed and counted, no card.
+                    if self.st.quiet.hold(looking) {
+                        if let Some(l) = self.notify.as_ref() {
+                            l.logo(&seen.app_id);
+                        }
+                        return;
                     }
                     // Its sender's picture comes a moment later, if it has one
                     // (one kept behind an earlier held notice asks for none).

@@ -38,6 +38,24 @@ pub fn message_notice(seen: &Seen, choices: &NotificationSettings, accent: Color
     })
 }
 
+/// The one notice after Do not disturb, for the `n` that came meanwhile; a
+/// click on it opens the page.
+pub fn summary_notice(n: u32, accent: Color, now: f64) -> Notice {
+    let (title, subtitle) = notifications::summary_words(n);
+    Notice {
+        icon: Icon::Message,
+        color: accent,
+        title,
+        title_dim: String::new(),
+        subtitle: subtitle.into(),
+        until: now + notifications::NOTICE_S,
+        action: Some(NoticeAction::OpenPage(super::PageKind::Notifications)),
+        inline: None,
+        reveal: None,
+        also: None,
+    }
+}
+
 /// A button beside the line: its label, what it asks for, and whether it
 /// is the one to press (the accent's colour).
 pub type Button = (&'static str, crate::commands::NotifyCmd, bool);
@@ -76,17 +94,26 @@ fn ago(secs: i64) -> String {
 pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     let head = Rect::new(area.x, area.y, area.w, HEAD_H - 6.0);
     ui.c.text("Recent notifications", head, &TextStyle::headline());
+    // Where the quiet line ends: before Clear, while there's a list.
+    let mut end = head.right();
     if !st.recent.is_empty() {
         let w = ui.pill_width("Clear", false, true);
         let b = Rect::new(head.right() - w, head.center().y - PILL_SMALL / 2.0, w, PILL_SMALL);
+        end = b.x - 10.0;
         if ui.pill(wid("recent.clear"), b, "Clear", None, PillStyle::Utility).clicked {
             st.recent.clear();
             st.recent_unseen = 0;
+            st.quiet.seen();
         }
+    }
+    if st.quiet.on() {
+        let line = Rect::new(head.x, head.y, end - head.x, head.h);
+        ui.c.text("Do not disturb is on", line, &TextStyle::footnote().color(palette::TEXT_DIM).right());
     }
     if st.recent.is_empty() {
         let r = Rect::new(area.x, area.y + HEAD_H, area.w, ROW_H);
-        ui.c.text("Nothing lately. New ones show here after they show on the island.", r, &TextStyle::footnote().color(palette::TEXT_DIM));
+        let none = if st.quiet.on() { "Nothing lately. New ones wait here, without a card." } else { "Nothing lately. New ones show here after they show on the island." };
+        ui.c.text(none, r, &TextStyle::footnote().color(palette::TEXT_DIM));
         return;
     }
     let now = st.unix;

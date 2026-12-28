@@ -332,6 +332,7 @@ pub enum Key {
     NotifyEvery,
     NotifyNew,
     NotifyBanners,
+    NotifyDnd,
     /// An app in the list, by its place.
     NotifyApp(u16),
     MusicProgress,
@@ -731,6 +732,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 shows.push(switch(Key::NotifyNew, "New apps start on", Some("An app's first notification switches it on"), n.new_apps_on));
             }
             shows.push(switch(Key::NotifyBanners, "Hide Windows' pop-ups", Some("For the apps that show on the island; back when Hihu quits"), n.hide_banners));
+            shows.push(switch(Key::NotifyDnd, "Follow Do not disturb", Some("While it's on in Windows, no cards. They wait on the Notifications page."), n.follow_dnd));
             let mut out = vec![
                 Block::Group(Some("Windows"), vec![item(Key::NotifyAccess, "Reading notifications", Some(line), Ctl::Button(label))]),
                 Block::Group(Some("The island shows"), shows),
@@ -1015,6 +1017,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::NotifyEvery => s.notifications.every_app = !s.notifications.every_app,
         Key::NotifyNew => s.notifications.new_apps_on = !s.notifications.new_apps_on,
         Key::NotifyBanners => s.notifications.hide_banners = !s.notifications.hide_banners,
+        Key::NotifyDnd => s.notifications.follow_dnd = !s.notifications.follow_dnd,
         Key::NotifyApp(i) => match s.notifications.apps.get(i as usize).map(|a| (a.id.clone(), a.on)) {
             Some((id, on)) => s.notifications.set(&id, !on),
             None => return,

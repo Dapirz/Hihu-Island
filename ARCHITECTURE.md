@@ -82,7 +82,8 @@ changed). Pages never call services; they push a `Command`, run after the frame.
 
 Without a thread of their own: the keyboard hook (`services/keys.rs`, installed only
 while a pop-up needs it), the notification listener (Windows calls it; exists only while
-Notifications is on) and Screen time (the foreground hook plus a once-a-minute timer).
+Notifications is on) with its Do not disturb watch (Windows' `NotificationModeChanged`, only
+while Follow Do not disturb is on too) and Screen time (the foreground hook plus a once-a-minute timer).
 
 The app can be borrowed only once at a time. `with_app` in `app.rs` handles re-entrant
 window messages (from modal loops) by remembering and re-posting them, and anything that

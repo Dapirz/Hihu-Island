@@ -65,6 +65,8 @@ pub struct NotificationSettings {
     /// Windows' own pop-ups are hidden for the apps the island shows (their
     /// notifications still go to Windows' notification centre).
     pub hide_banners: bool,
+    /// Follow Windows' Do not disturb: while it's on, no cards ([`Quiet`]).
+    pub follow_dnd: bool,
     /// The apps that sent a notification since Notifications came on, in the
     /// order they first did.
     pub apps: Vec<AppChoice>,
@@ -72,7 +74,7 @@ pub struct NotificationSettings {
 
 impl Default for NotificationSettings {
     fn default() -> Self {
-        Self { who: true, text: true, new_apps_on: false, every_app: true, hide_banners: true, apps: Vec::new() }
+        Self { who: true, text: true, new_apps_on: false, every_app: true, hide_banners: true, follow_dnd: true, apps: Vec::new() }
     }
 }
 
@@ -117,6 +119,50 @@ impl NotificationSettings {
             a.on = on;
         }
     }
+}
+
+/// Do not disturb as the island follows it: whether it's on, and how many
+/// notifications were held back without a card and not looked at since.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Quiet {
+    on: bool,
+    missed: u32,
+}
+
+impl Quiet {
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    pub fn set(&mut self, on: bool) {
+        self.on = on;
+    }
+
+    /// A notification came; true when it gets no card. `looking`: the list is
+    /// on screen, so it isn't one to tell about later.
+    pub fn hold(&mut self, looking: bool) -> bool {
+        if self.on && !looking {
+            self.missed = self.missed.saturating_add(1);
+        }
+        self.on
+    }
+
+    /// The list was cleared or looked at: nothing left to tell about.
+    pub fn seen(&mut self) {
+        self.missed = 0;
+    }
+
+    /// Once it's off: how many came meanwhile, to be said once (None: none,
+    /// or it's still on).
+    pub fn take_summary(&mut self) -> Option<u32> {
+        (!self.on && self.missed > 0).then(|| std::mem::take(&mut self.missed))
+    }
+}
+
+/// The notice after Do not disturb, its title and subtitle.
+pub fn summary_words(n: u32) -> (String, &'static str) {
+    let what = if n == 1 { "notification" } else { "notifications" };
+    (format!("{n} {what}"), "While Do not disturb was on")
 }
 
 /// The chat apps the island shows from the start, by a word in their id or name.
@@ -313,6 +359,45 @@ mod tests {
         // Files from before have it off.
         let old: NotificationSettings = serde_json::from_str(r#"{"who":true}"#).unwrap();
         assert!(!old.new_apps_on);
+    }
+
+    #[test]
+    fn do_not_disturb_holds_cards_and_says_how_many_once() {
+        let mut q = Quiet::default();
+        assert!(!q.hold(false), "off: a card as usual");
+        assert_eq!(q.take_summary(), None, "nothing was held");
+        q.set(true);
+        assert!(q.on() && q.hold(false) && q.hold(false) && q.hold(false));
+        assert_eq!(q.take_summary(), None, "not while it's on");
+        q.set(true);
+        q.set(false);
+        assert_eq!(q.take_summary(), Some(3), "a second 'on' keeps the count");
+        assert_eq!(q.take_summary(), None, "only once");
+    }
+
+    #[test]
+    fn looking_at_the_list_leaves_nothing_to_say() {
+        let mut q = Quiet::default();
+        q.set(true);
+        q.hold(false);
+        q.seen();
+        assert!(q.hold(true), "still no card while the page is open");
+        q.set(false);
+        assert_eq!(q.take_summary(), None);
+    }
+
+    #[test]
+    fn the_summary_counts_in_words() {
+        assert_eq!(summary_words(1).0, "1 notification");
+        assert_eq!(summary_words(3), ("3 notifications".into(), "While Do not disturb was on"));
+    }
+
+    #[test]
+    fn older_settings_follow_do_not_disturb() {
+        let old: NotificationSettings = serde_json::from_str(r#"{"who":true,"apps":[]}"#).unwrap();
+        assert!(old.follow_dnd);
+        let off: NotificationSettings = serde_json::from_str(r#"{"follow_dnd":false}"#).unwrap();
+        assert!(!off.follow_dnd);
     }
 
     #[test]

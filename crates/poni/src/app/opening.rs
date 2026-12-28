@@ -31,6 +31,7 @@ impl App {
             self.cancel_hover();
             if self.st.page == PageKind::Notifications {
                 self.st.recent_unseen = 0;
+                self.st.quiet.seen();
             }
         }
         self.request_frame();
