@@ -87,6 +87,12 @@ pub enum AppEvent {
     ScreenIcon(String, crate::gfx::Image),
     /// Text copied in another app (the Clipboard add-on's listener).
     ClipboardText(String),
+    /// A picture copied in another app, its files written (the same listener).
+    ClipboardPicture { image: poni_core::cliphist::ClipImage, at_unix: i64 },
+    /// A kept picture read back, to put on the clipboard now.
+    ClipboardReady { ticket: u64, png: Vec<u8>, dib: Vec<u8> },
+    /// A Clipboard row's thumbnail (None: its file can't be read).
+    ClipThumb { id: String, image: Option<Image> },
     /// The current media session changed (None = nothing playing / no session).
     Media(Option<MediaSession>),
     /// Only the timeline/playback state of the current track changed.
@@ -157,6 +163,9 @@ impl AppEvent {
             AppEvent::FrontWindow(..) => "AppEvent::FrontWindow",
             AppEvent::ScreenIcon(..) => "AppEvent::ScreenIcon",
             AppEvent::ClipboardText(..) => "AppEvent::ClipboardText",
+            AppEvent::ClipboardPicture { .. } => "AppEvent::ClipboardPicture",
+            AppEvent::ClipboardReady { .. } => "AppEvent::ClipboardReady",
+            AppEvent::ClipThumb { .. } => "AppEvent::ClipThumb",
             AppEvent::Media(..) => "AppEvent::Media",
             AppEvent::Ping(..) => "AppEvent::Ping",
             AppEvent::NetSpeed(..) => "AppEvent::NetSpeed",

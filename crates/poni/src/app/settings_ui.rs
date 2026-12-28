@@ -357,6 +357,11 @@ impl App {
                 self.clipboard_off();
             }
         }
+        if before.clipboard_images != self.st.settings.clipboard_images {
+            if let Some(l) = self.clip_listener.as_ref() {
+                l.set_pictures(self.st.settings.clipboard_images);
+            }
+        }
         if before.clipboard_max != self.st.settings.clipboard_max {
             self.st.clip.set_cap(self.st.settings.clipboard_max as usize);
         }

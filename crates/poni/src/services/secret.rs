@@ -1,4 +1,4 @@
-//! Small secrets on disk (the clipboard history), sealed with DPAPI so only
+//! Small secrets on disk (the clipboard history and its pictures), sealed with DPAPI so only
 //! the same Windows user on this PC can read them back. Kept under
 //! `%LOCALAPPDATA%\Hihu\`: never roams, and uninstalling removes it.
 
@@ -10,8 +10,18 @@ use windows::Win32::Foundation::{LocalFree, HLOCAL};
 use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
 
 pub fn save(path: &Path, secret: &str) -> io::Result<()> {
-    let sealed = protect(secret.as_bytes())?;
+    save_bytes(path, secret.as_bytes())
+}
+
+/// [`save`] for what isn't text (a copied picture).
+pub fn save_bytes(path: &Path, secret: &[u8]) -> io::Result<()> {
+    let sealed = protect(secret)?;
     poni_core::store::write_bytes_atomic(path, &sealed)
+}
+
+/// What [`save_bytes`] sealed at `path`.
+pub fn load_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    unprotect(&fs::read(path)?)
 }
 
 /// The secret at `path`, telling no file (`Ok(None)`) from one that's there
@@ -48,6 +58,23 @@ fn unprotect(data: &[u8]) -> io::Result<Vec<u8>> {
     unsafe {
         CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).map_err(io::Error::other)?;
         Ok(take_blob(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_are_sealed_and_come_back() {
+        let path = std::env::temp_dir().join(format!("hihu-test-sealed-{}.bin", std::process::id()));
+        let data = [0u8, 159, 146, 150, 0, 255];
+        save_bytes(&path, &data).unwrap();
+        assert_ne!(fs::read(&path).unwrap(), data);
+        assert_eq!(load_bytes(&path).unwrap(), data);
+        assert!(try_load(&path).is_err(), "not text");
+        delete(&path).unwrap();
+        delete(&path).unwrap();
     }
 }
 

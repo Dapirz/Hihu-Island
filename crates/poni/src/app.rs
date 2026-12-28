@@ -489,6 +489,14 @@ pub struct App {
     net_meter: Option<services::netspeed::NetMeter>,
     /// Text we put on the clipboard ourselves, not to record it again.
     own_clip: Option<String>,
+    /// Picture files the history (or its Undo) may name, deleted once
+    /// neither does; and what [`App::clip_gc`] last saw.
+    clip_files: std::collections::HashSet<String>,
+    clip_gc_seen: (u64, u64),
+    /// The newest "put this on the clipboard": an older picture read that
+    /// lands later is dropped. And the clipboard's number at that request.
+    clip_ticket: u64,
+    clip_seq: u32,
     /// The history's change counter when it was last saved.
     clip_saved: u64,
     /// The saved history may be saved over (false: it couldn't be read, nor
@@ -730,6 +738,10 @@ impl App {
             ping_shown_at: 0.0,
             net_meter: None,
             own_clip: None,
+            clip_files: Default::default(),
+            clip_gc_seen: (0, 0),
+            clip_ticket: 0,
+            clip_seq: 0,
             clip_saved: 0,
             clip_writable: true,
             screen: None,

@@ -274,6 +274,8 @@ pub struct Settings {
     /// 5..=500) and for how long (seconds; None: until removed or pushed out).
     pub clipboard_max: u32,
     pub clipboard_keep_s: Option<u32>,
+    /// ...and whether it keeps copied pictures too.
+    pub clipboard_images: bool,
     /// Today's calendar: the Hijri months on it; Ramadan mode (Imsak and
     /// Berbuka on the countdown, the fasting days on the calendar); the
     /// Tasks add-on's tasks due on a day. All off: the red dates, their
@@ -521,6 +523,7 @@ impl Default for Settings {
             music_clock: true,
             clipboard_max: 25,
             clipboard_keep_s: Some(86_400),
+            clipboard_images: true,
             cal_hijri: false,
             ramadan_mode: false,
             cal_tasks: false,

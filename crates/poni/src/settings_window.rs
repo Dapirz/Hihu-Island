@@ -314,6 +314,7 @@ pub enum Key {
     MusicFps,
     ClipMax,
     ClipKeep,
+    ClipImages,
     NotifyAccess,
     CalHijri,
     CalRamadan,
@@ -717,6 +718,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 vec![
                     item(Key::ClipMax, "Keeps", Some("How many copies it remembers (pinned ones aside)"), Ctl::Choice(names(&CLIP_MAX), chosen(&CLIP_MAX, s.clipboard_max))),
                     item(Key::ClipKeep, "For", Some("Older copies go (pinned ones stay)"), Ctl::Choice(names(&CLIP_KEEP), chosen(&CLIP_KEEP, s.clipboard_keep_s))),
+                    switch(Key::ClipImages, "Pictures too", Some("Up to 20, 100 MB in all, on this PC only"), s.clipboard_images),
                 ],
             ),
             Block::Note("Saved on this PC for your Windows account only. Copies from password managers that ask not to be recorded are skipped."),
@@ -977,6 +979,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             Act::Pick(i) if i < CLIP_KEEP.len() => s.clipboard_keep_s = CLIP_KEEP[i].0,
             _ => return,
         },
+        Key::ClipImages => s.clipboard_images = !s.clipboard_images,
         Key::MusicFps => match act {
             Act::Pick(i) if i < MUSIC_FPS.len() => s.music_fps = MUSIC_FPS[i].0,
             _ => return,

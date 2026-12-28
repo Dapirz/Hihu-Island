@@ -77,6 +77,12 @@ pub fn clipboard_path() -> PathBuf {
     cache_dir().join("clipboard.bin")
 }
 
+/// The pictures of the Clipboard add-on's history, one sealed file each
+/// with a sealed thumbnail beside it; emptied when the add-on goes off.
+pub fn clips_dir() -> PathBuf {
+    cache_dir().join("clips")
+}
+
 /// The token files of Apple Music lyrics, gone from the app: deleted at
 /// start when an older copy left them.
 pub fn old_apple_music_paths() -> [PathBuf; 2] {

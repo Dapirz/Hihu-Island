@@ -39,6 +39,10 @@ pub enum Command {
     /// Put this text on the clipboard (a Clipboard page row), without
     /// recording it again.
     CopyText(String),
+    /// Put this kept picture (by id) on the clipboard (a Clipboard page row).
+    CopyClip(String),
+    /// Load these pictures' thumbnails for the Clipboard page.
+    ClipThumbs(Vec<String>),
     /// Open a file/folder with its default handler.
     OpenPath(String),
     /// Show a file in Explorer.

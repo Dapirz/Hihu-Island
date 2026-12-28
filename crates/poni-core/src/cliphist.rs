@@ -5,12 +5,40 @@
 //! (`Settings::clipboard_max`, `Settings::clipboard_keep_s`). The app saves
 //! the history sealed for the Windows account (`services::secret`), so it
 //! outlives a restart for as long as it's set to keep entries.
+//!
+//! A copied picture is an entry with an empty text and a [`ClipImage`]: its
+//! pixels live in files of their own (sealed too), named by `id`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 pub const DEFAULT_CAP: usize = 25;
 pub const MAX_CHARS: usize = 20_000;
+/// Pictures kept, and their files' bytes in all; pinned ones count.
+pub const MAX_IMAGES: usize = 20;
+pub const MAX_IMAGE_BYTES: u64 = 100 * 1024 * 1024;
+/// The biggest side a saved picture may claim (a hand edit can't ask for
+/// more; the capture refuses larger ones).
+const MAX_SIDE: u32 = 1 << 20;
+
+/// A picture in the history: what its row needs, without the pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipImage {
+    /// Unique per capture; names its files.
+    pub id: String,
+    /// Of the content, so the same picture copied again moves to the front.
+    pub hash: String,
+    pub w: u32,
+    pub h: u32,
+    /// Its files' size on disk.
+    pub bytes: u64,
+}
+
+/// Whether `id` can name a file: hex digits only, so a hand edit can't
+/// reach outside the clips folder.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClipItem {
@@ -18,6 +46,29 @@ pub struct ClipItem {
     pub at_unix: i64,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ClipImage>,
+}
+
+impl ClipItem {
+    /// The same entry (Undo). Every picture's text is empty, so pictures go
+    /// by their id.
+    pub fn same_entry(&self, other: &ClipItem) -> bool {
+        match (&self.image, &other.image) {
+            (Some(a), Some(b)) => a.id == b.id,
+            (None, None) => self.text == other.text && self.at_unix == other.at_unix,
+            _ => false,
+        }
+    }
+
+    /// The same thing copied: equal text, or an equal picture.
+    pub fn same_content(&self, other: &ClipItem) -> bool {
+        match (&self.image, &other.image) {
+            (Some(a), Some(b)) => a.hash == b.hash,
+            (None, None) => self.text == other.text,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -41,7 +92,15 @@ impl ClipHistory {
 
     /// The history from saved entries (newest first), kept to `cap`.
     pub fn from_items(items: Vec<ClipItem>, cap: usize) -> Self {
-        let mut h = Self { items: items.into_iter().filter(|it| !it.text.trim().is_empty()).collect(), cap: cap.max(1), rev: 0 };
+        let items = items.into_iter().filter_map(|mut it| match it.image.as_ref() {
+            Some(im) => {
+                let ok = valid_id(&im.id) && (1..=MAX_SIDE).contains(&im.w) && (1..=MAX_SIDE).contains(&im.h);
+                it.text.clear();
+                ok.then_some(it)
+            }
+            None => (!it.text.trim().is_empty()).then_some(it),
+        });
+        let mut h = Self { items: items.collect(), cap: cap.max(1), rev: 0 };
         h.evict();
         h
     }
@@ -63,7 +122,7 @@ impl ClipHistory {
     /// Pinned ones don't take a place: with as many pins as the cap, a new
     /// copy would go the moment it came.
     fn evict(&mut self) -> bool {
-        let mut gone = false;
+        let mut gone = self.evict_images();
         while self.items.iter().filter(|it| !it.pinned).count() > self.cap {
             match self.items.iter().rposition(|it| !it.pinned) {
                 Some(i) => {
@@ -74,6 +133,62 @@ impl ClipHistory {
             }
         }
         gone
+    }
+
+    /// Drop the oldest unpinned pictures while there are too many, or too
+    /// many bytes of them; true when any went. A pinned one never goes.
+    fn evict_images(&mut self) -> bool {
+        let mut gone = false;
+        loop {
+            let (n, bytes) = self.image_totals(false);
+            if n <= MAX_IMAGES && bytes <= MAX_IMAGE_BYTES {
+                return gone;
+            }
+            let Some(i) = self.items.iter().rposition(|it| !it.pinned && it.image.is_some()) else { return gone };
+            self.items.remove(i);
+            gone = true;
+        }
+    }
+
+    /// Pictures and their bytes, all of them or the pinned ones.
+    fn image_totals(&self, pinned_only: bool) -> (usize, u64) {
+        self.items
+            .iter()
+            .filter(|it| !pinned_only || it.pinned)
+            .filter_map(|it| it.image.as_ref())
+            .fold((0, 0u64), |(n, b), im| (n + 1, b.saturating_add(im.bytes)))
+    }
+
+    /// Record a copied picture. The same picture copied before moves to the
+    /// front (with the new files, keeping its pin). False when pinned
+    /// pictures leave no room for it: it isn't kept, and nothing else changes.
+    pub fn push_image(&mut self, image: ClipImage, now_unix: i64) -> bool {
+        if !valid_id(&image.id) {
+            return false;
+        }
+        let same = self.items.iter().position(|it| it.image.as_ref().is_some_and(|i| i.hash == image.hash));
+        let pinned = same.is_some_and(|i| self.items[i].pinned);
+        let (mut n, mut bytes) = self.image_totals(true);
+        if let Some(old) = same.filter(|_| pinned).and_then(|i| self.items[i].image.as_ref()) {
+            // Its own old place is free again.
+            n -= 1;
+            bytes -= old.bytes;
+        }
+        if n + 1 > MAX_IMAGES || bytes.saturating_add(image.bytes) > MAX_IMAGE_BYTES {
+            return false;
+        }
+        if let Some(i) = same {
+            self.items.remove(i);
+        }
+        self.items.push_front(ClipItem { text: String::new(), at_unix: now_unix, pinned, image: Some(image) });
+        self.evict();
+        self.rev += 1;
+        true
+    }
+
+    /// The ids of the pictures in the history.
+    pub fn image_ids(&self) -> impl Iterator<Item = &str> {
+        self.items.iter().filter_map(|it| it.image.as_ref().map(|i| i.id.as_str()))
     }
 
     /// Drop unpinned entries copied more than `keep_s` seconds before
@@ -103,10 +218,10 @@ impl ClipHistory {
         }
         let text: String = if text.chars().count() > MAX_CHARS { text.chars().take(MAX_CHARS).collect() } else { text.to_string() };
         let mut pinned = false;
-        if let Some(i) = self.items.iter().position(|it| it.text == text) {
+        if let Some(i) = self.items.iter().position(|it| it.image.is_none() && it.text == text) {
             pinned = self.items.remove(i).map(|it| it.pinned).unwrap_or(false);
         }
-        self.items.push_front(ClipItem { text, at_unix: now_unix, pinned });
+        self.items.push_front(ClipItem { text, at_unix: now_unix, pinned, image: None });
         self.evict();
         self.rev += 1;
         true
@@ -145,6 +260,7 @@ impl ClipHistory {
     pub fn insert(&mut self, i: usize, item: ClipItem) {
         let i = i.min(self.items.len());
         self.items.insert(i, item);
+        self.evict_images();
         self.rev += 1;
     }
 
@@ -158,6 +274,7 @@ impl ClipHistory {
     pub fn toggle_pin(&mut self, i: usize) {
         if let Some(it) = self.items.get_mut(i) {
             it.pinned = !it.pinned;
+            self.evict_images();
             self.rev += 1;
         }
     }
@@ -294,6 +411,100 @@ mod tests {
         h.push("token abc123", 1);
         assert!(h.forget("abc123"));
         assert_eq!(h.len(), 1);
+    }
+
+    fn pic(id: u32, hash: &str, bytes: u64) -> ClipImage {
+        ClipImage { id: format!("{id:x}"), hash: hash.into(), w: 100, h: 50, bytes }
+    }
+
+    fn ids(h: &ClipHistory) -> Vec<&str> {
+        h.image_ids().collect()
+    }
+
+    #[test]
+    fn pictures_survive_saving_and_hostile_ids_dont() {
+        let mut h = ClipHistory::new(10);
+        h.push("words", 1);
+        assert!(h.push_image(pic(1, "a", 10), 2));
+        let json = serde_json::to_string(&h.items()).unwrap();
+        let back = ClipHistory::from_items(serde_json::from_str(&json).unwrap(), 10);
+        assert_eq!(back.items(), h.items());
+        // Old files have no `image` key, and an id can't climb out of the folder.
+        let old: Vec<ClipItem> = serde_json::from_str(r#"[{"text":"hi","at_unix":1}]"#).unwrap();
+        assert_eq!(old[0].image, None);
+        let bad = r#"[{"text":"","at_unix":1,"image":{"id":"..\\x","hash":"h","w":1,"h":1,"bytes":1}},
+            {"text":"","at_unix":1,"image":{"id":"ab","hash":"h","w":0,"h":1,"bytes":1}},{"text":" ","at_unix":1}]"#;
+        assert!(ClipHistory::from_items(serde_json::from_str(bad).unwrap(), 10).is_empty());
+    }
+
+    #[test]
+    fn the_same_picture_moves_to_the_front_and_keeps_its_pin() {
+        let mut h = ClipHistory::new(10);
+        h.push_image(pic(1, "a", 10), 1);
+        h.push_image(pic(2, "b", 10), 2);
+        h.toggle_pin(1);
+        assert!(h.push_image(pic(3, "a", 10), 3));
+        assert_eq!(ids(&h), ["3", "2"]);
+        assert!(h.get(0).unwrap().pinned);
+    }
+
+    #[test]
+    fn pictures_stay_within_their_limits() {
+        let mut h = ClipHistory::new(100);
+        for i in 0..MAX_IMAGES as u32 + 3 {
+            h.push_image(pic(i, &format!("h{i}"), 10), i64::from(i));
+        }
+        assert_eq!(h.image_ids().count(), MAX_IMAGES);
+        assert_eq!(h.image_ids().last(), Some("3"));
+        // Too many bytes: the oldest go, the newest stays.
+        let mut h = ClipHistory::new(100);
+        for i in 1..=4 {
+            h.push_image(pic(i, &format!("h{i}"), MAX_IMAGE_BYTES * 2 / 5), i64::from(i));
+        }
+        assert_eq!(ids(&h), ["4", "3"]);
+        // Text takes no picture's place.
+        h.push("words", 9);
+        assert_eq!(h.len(), 3);
+        // A pinned one is never pushed out; when pins fill the room, the new
+        // picture isn't kept and nothing else goes.
+        h.toggle_pin(1);
+        h.toggle_pin(2);
+        let rev = h.rev();
+        assert!(!h.push_image(pic(5, "h5", MAX_IMAGE_BYTES * 2 / 5), 10));
+        assert_eq!((h.rev(), ids(&h)), (rev, vec!["4", "3"]));
+        // The pinned picture copied again replaces itself.
+        assert!(h.push_image(pic(6, "h4", MAX_IMAGE_BYTES * 2 / 5), 11));
+        assert_eq!(ids(&h), ["6", "3"]);
+    }
+
+    #[test]
+    fn pictures_follow_the_cap_the_keep_time_and_undo() {
+        let mut h = ClipHistory::new(1);
+        h.push_image(pic(1, "a", 10), 0);
+        h.push_image(pic(2, "b", 10), 100);
+        assert_eq!(ids(&h), ["2"]);
+        assert!(h.prune(200, Some(60)));
+        assert!(h.is_empty());
+        // Putting a list back keeps to the limits too.
+        let mut h = ClipHistory::new(100);
+        let many = (0..30).map(|i| ClipItem { text: String::new(), at_unix: 0, pinned: false, image: Some(pic(i, "x", 1)) });
+        h.replace(many.collect());
+        assert_eq!(h.len(), MAX_IMAGES);
+        h.insert(0, ClipItem { text: String::new(), at_unix: 0, pinned: false, image: Some(pic(99, "y", 1)) });
+        assert_eq!(h.len(), MAX_IMAGES);
+    }
+
+    #[test]
+    fn pictures_are_told_apart_by_id_not_by_their_empty_text() {
+        let mut h = ClipHistory::new(10);
+        h.push_image(pic(1, "a", 10), 5);
+        h.push_image(pic(2, "b", 10), 5);
+        let (a, b) = (h.get(0).unwrap().clone(), h.get(1).unwrap().clone());
+        assert!(a.same_entry(&a) && a.same_content(&a));
+        assert!(!a.same_entry(&b) && !a.same_content(&b));
+        // Forgetting a secret leaves pictures alone.
+        assert!(!h.forget("x"));
+        assert_eq!(h.len(), 2);
     }
 
     #[test]

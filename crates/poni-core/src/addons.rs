@@ -167,14 +167,14 @@ pub const SCRIPT_READER: Addon = Addon {
     on_by_default: false,
 };
 
-/// Clipboard: the text you copy, kept for the Clipboard page (as many and as
+/// Clipboard: the text and pictures you copy, kept for the Clipboard page (as many and as
 /// long as Settings > Clipboard says, sealed on disk for your Windows
 /// account). Built in and off until switched on; off, nothing watches the
 /// clipboard and the saved history is deleted.
 pub const CLIPBOARD: Addon = Addon {
     id: "clipboard",
     title: "Clipboard history",
-    blurb: "The text you copy lately, one click from copying again.",
+    blurb: "Copied text and pictures, one click to copy again.",
     tag: "",
     files: &[],
     on_by_default: false,

@@ -117,6 +117,8 @@ impl App {
             self.st.ui.cal_month = None;
             self.st.ui.cal_day = None;
             self.st.ui.task_pick_month = None;
+            // Removed pictures' files don't outlast the closing.
+            pages::clipboard::forget_picture_undo();
             self.leave_today_edit();
             self.st.prayer.picking = false;
             if self.text_focus {

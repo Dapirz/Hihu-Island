@@ -520,6 +520,9 @@ pub struct AppState {
     pub screen_icons: std::collections::HashMap<String, crate::gfx::Image>,
     /// The Clipboard add-on's history.
     pub clip: poni_core::cliphist::ClipHistory,
+    /// The Clipboard page's thumbnails by picture id, only while the page is
+    /// open; None while loading, or for a file that couldn't be read.
+    pub clip_thumbs: std::collections::HashMap<String, Option<crate::gfx::Image>>,
     /// The notifications shown lately, newest first, and how many came
     /// since the list was last looked at (the badge).
     pub recent: std::collections::VecDeque<Recent>,
@@ -620,6 +623,7 @@ impl AppState {
             hud: None,
             notice: None,
             clip: poni_core::cliphist::ClipHistory::new(clip_cap),
+            clip_thumbs: std::collections::HashMap::new(),
             screen: poni_core::screentime::Usage::default(),
             screen_live: None,
             screen_icons: std::collections::HashMap::new(),

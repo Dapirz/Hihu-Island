@@ -511,6 +511,13 @@ impl App {
             None => {}
         }
         self.run_commands(deferred);
+        // An Undo that ran out while this frame drew lets its pictures go.
+        self.clip_gc();
+        // Thumbnails last only while their page does (once it's done fading).
+        let open_on_clipboard = self.expanded && self.st.page == PageKind::Clipboard;
+        if !open_on_clipboard && !self.st.clip_thumbs.is_empty() && self.island.settled() && self.outgoing.is_none() && self.page_anim.is_none() {
+            self.drop_clip_thumbs();
+        }
         self.paint_settings_if_dirty(deferred);
 
         // Decide whether to keep the frame clock running. Real motion runs

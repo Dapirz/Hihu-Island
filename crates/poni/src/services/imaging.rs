@@ -34,11 +34,11 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::StructuredStorage::IPropertyBag2;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-    COINIT_MULTITHREADED,
+    COINIT_MULTITHREADED, STREAM_SEEK_END, STREAM_SEEK_SET,
 };
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, PathIsNetworkPathW, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    IShellItemImageFactory, PathIsNetworkPathW, SHCreateItemFromParsingName, SHCreateMemStream, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
     SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
@@ -259,6 +259,142 @@ unsafe fn write_png(factory: &IWICImagingFactory, path: &std::path::Path, w: u32
     frame.WriteSource(&conv, std::ptr::null())?;
     frame.Commit()?;
     encoder.Commit()
+}
+
+// ---------------------------------------------------------------- copied pictures
+
+/// A picture as the clipboard gave it.
+pub enum RawPicture {
+    Png(Vec<u8>),
+    /// A packed DIB (`CF_DIB` or `CF_DIBV5`).
+    Dib(Vec<u8>),
+}
+
+/// A copied picture made ready to keep: the PNG (also pasted back), its
+/// small thumbnail's PNG, and its size in pixels.
+pub struct ClipPicture {
+    pub png: Vec<u8>,
+    pub thumb: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// The kept thumbnail's longest side: twice what a row shows at 200 %.
+pub const CLIP_THUMB_PX: u32 = 192;
+/// The widest or tallest copied picture taken in.
+const CLIP_MAX_SIDE: u32 = 65_535;
+
+/// Decode (and so check) a copied picture, and make its PNG and thumbnail.
+pub fn clip_picture(raw: RawPicture) -> Result<ClipPicture, String> {
+    let _com = ComInit::new(COINIT_MULTITHREADED);
+    let factory = wic_factory().map_err(|e| format!("WIC unavailable: {e}"))?;
+    let fail = |e: windows::core::Error| format!("picture: {e}");
+    let (w, h, pixels, png) = match raw {
+        RawPicture::Png(mut png) => {
+            png.truncate(poni_core::dib::png_len(&png).ok_or("not a PNG")?);
+            let (w, h, pixels) = unsafe { decode_straight(&factory, &png) }.map_err(fail)?;
+            (w, h, pixels, Some(png))
+        }
+        RawPicture::Dib(dib) => {
+            let bmp = poni_core::dib::bmp_file(&dib)?;
+            drop(dib);
+            let (w, h, mut pixels) = unsafe { decode_straight(&factory, &bmp) }.map_err(fail)?;
+            // Many programs leave a 32-bit bitmap's alpha all zero: opaque.
+            if pixels.iter().skip(3).step_by(4).all(|&a| a == 0) {
+                pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+            }
+            (w, h, pixels, None)
+        }
+    };
+    let png = match png {
+        Some(png) => png,
+        None => unsafe { encode_png(&factory, w, h, &pixels) }.map_err(fail)?,
+    };
+    let (tw, th) = fit_within(w, h, CLIP_THUMB_PX);
+    let thumb = unsafe {
+        if (tw, th) == (w, h) {
+            encode_png(&factory, w, h, &pixels)
+        } else {
+            scale_straight(&factory, (w, h), &pixels, (tw, th)).and_then(|small| encode_png(&factory, tw, th, &small))
+        }
+    }
+    .map_err(fail)?;
+    Ok(ClipPicture { png, thumb, w, h })
+}
+
+/// A kept PNG as the `CF_DIB` put back on the clipboard beside it.
+pub fn clip_dib(png: &[u8]) -> Result<Vec<u8>, String> {
+    let _com = ComInit::new(COINIT_MULTITHREADED);
+    let factory = wic_factory().map_err(|e| format!("WIC unavailable: {e}"))?;
+    let (w, h, pixels) = unsafe { decode_straight(&factory, png) }.map_err(|e| format!("picture: {e}"))?;
+    poni_core::dib::from_bgra(w, h, &pixels).ok_or_else(|| "picture: bad size".into())
+}
+
+/// Decode to straight (not premultiplied) BGRA at full size.
+unsafe fn decode_straight(factory: &IWICImagingFactory, bytes: &[u8]) -> WinResult<(u32, u32, Vec<u8>)> {
+    let stream = factory.CreateStream()?;
+    stream.InitializeFromMemory(bytes)?;
+    let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+    let source: IWICBitmapSource = decoder.GetFrame(0)?.cast()?;
+    let (w, h) = source_size(&source)?;
+    if w > CLIP_MAX_SIDE || h > CLIP_MAX_SIDE || u64::from(w) * u64::from(h) > poni_core::dib::MAX_PIXELS {
+        return Err(E_FAIL.into());
+    }
+    let conv = factory.CreateFormatConverter()?;
+    conv.Initialize(&source, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None::<&IWICPalette>, 0.0, WICBitmapPaletteTypeMedianCut)?;
+    // At most 40 MP, so the sizes fit.
+    let mut pixels = vec![0u8; w as usize * h as usize * 4];
+    conv.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+    Ok((w, h, pixels))
+}
+
+/// Straight BGRA scaled to `to` (through premultiplied, so see-through
+/// edges don't darken).
+unsafe fn scale_straight(factory: &IWICImagingFactory, (w, h): (u32, u32), pixels: &[u8], to: (u32, u32)) -> WinResult<Vec<u8>> {
+    let bitmap = factory.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGRA, w * 4, pixels)?;
+    let source: IWICBitmapSource = bitmap.cast()?;
+    let mut out = to_pbgra(factory, &source, (w, h), to)?;
+    for px in out.chunks_exact_mut(4) {
+        let a = u32::from(px[3]);
+        if a > 0 && a < 255 {
+            for c in &mut px[..3] {
+                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Straight BGRA as a PNG in memory.
+unsafe fn encode_png(factory: &IWICImagingFactory, w: u32, h: u32, pixels: &[u8]) -> WinResult<Vec<u8>> {
+    let stream = SHCreateMemStream(None).ok_or(windows::core::Error::from(E_FAIL))?;
+    let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+    encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+    let mut frame: Option<IWICBitmapFrameEncode> = None;
+    let mut props: Option<IPropertyBag2> = None;
+    encoder.CreateNewFrame(&mut frame, &mut props)?;
+    let frame = frame.ok_or(windows::core::Error::from(E_FAIL))?;
+    frame.Initialize(props.as_ref())?;
+    frame.SetSize(w, h)?;
+    let mut fmt = GUID_WICPixelFormat32bppBGRA;
+    frame.SetPixelFormat(&mut fmt)?;
+    if fmt != GUID_WICPixelFormat32bppBGRA {
+        return Err(E_FAIL.into());
+    }
+    frame.WritePixels(h, w * 4, pixels)?;
+    frame.Commit()?;
+    encoder.Commit()?;
+    let mut len = 0u64;
+    stream.Seek(0, STREAM_SEEK_END, Some(&mut len))?;
+    stream.Seek(0, STREAM_SEEK_SET, None)?;
+    let len = u32::try_from(len).map_err(|_| windows::core::Error::from(E_FAIL))?;
+    let mut out = vec![0u8; len as usize];
+    let mut read = 0u32;
+    stream.Read(out.as_mut_ptr().cast(), len, Some(&mut read)).ok()?;
+    if read != len {
+        return Err(E_FAIL.into());
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- path status
@@ -749,6 +885,56 @@ mod tests {
         assert_eq!(fit_within(50, 20, 100), (50, 20));
         assert_eq!(cover(400, 200, 52), (104, 52));
         assert_eq!(cover(40, 30, 52), (40, 30));
+    }
+
+    /// The clipboard's two forms of a picture through Windows' codecs: kept
+    /// as a PNG with a small thumbnail, and back as a DIB.
+    #[test]
+    fn a_copied_picture_is_kept_and_comes_back() {
+        // 400 x 100, red on the left, blue on the right.
+        let px: Vec<u8> = (0..100).flat_map(|_| 0..400).flat_map(|x| if x < 200 { [0, 0, 255, 255] } else { [255, 0, 0, 255] }).collect();
+        let dib = poni_core::dib::from_bgra(400, 100, &px).unwrap();
+        let kept = clip_picture(RawPicture::Dib(dib.clone())).unwrap();
+        assert_eq!((kept.w, kept.h), (400, 100));
+        assert_eq!(poni_core::dib::png_len(&kept.png), Some(kept.png.len()));
+        let thumb = decode_bytes(&kept.thumb, CLIP_THUMB_PX).unwrap();
+        assert_eq!((thumb.width, thumb.height), (192, 48));
+        assert_eq!(&thumb.pixels[..4], &[0, 0, 255, 255]);
+        assert_eq!(clip_dib(&kept.png).unwrap(), dib);
+        // The same PNG again, in memory longer than it, is the same bytes.
+        let mut padded = kept.png.clone();
+        padded.extend([9; 16]);
+        assert_eq!(clip_picture(RawPicture::Png(padded)).unwrap().png, kept.png);
+        assert!(clip_picture(RawPicture::Png(b"\x89PNG\r\n\x1a\nnonsense".to_vec())).is_err());
+        assert!(clip_picture(RawPicture::Dib(vec![40, 0, 0, 0])).is_err());
+    }
+
+    /// A 32-bit bitmap with its alpha all zero, as many programs copy one,
+    /// comes out opaque; with the masks Windows adds to a `CF_DIBV5` too.
+    #[test]
+    fn a_32_bit_bitmap_without_alpha_is_opaque() {
+        let header = |size: u32, compression: u32| {
+            let mut d = vec![0u8; size as usize];
+            for (at, v) in [(0, size), (4, 2), (8, 1), (16, compression)] {
+                d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            d[12] = 1;
+            d[14] = 32;
+            d
+        };
+        let pixels = [10, 20, 30, 0, 40, 50, 60, 0];
+        let mut plain = header(40, 0);
+        plain.extend(pixels);
+        let mut v5 = header(124, 3);
+        let masks: Vec<u8> = [0x00FF_0000u32, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000].iter().flat_map(|m| m.to_le_bytes()).collect();
+        v5[40..56].copy_from_slice(&masks);
+        v5.extend(&masks[..12]);
+        v5.extend(pixels);
+        for dib in [plain, v5] {
+            let kept = clip_picture(RawPicture::Dib(dib)).unwrap();
+            let got = decode_bytes(&kept.png, 0).unwrap();
+            assert_eq!(got.pixels, [10, 20, 30, 255, 40, 50, 60, 255]);
+        }
     }
 
     #[test]

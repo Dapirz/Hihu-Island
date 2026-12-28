@@ -1,19 +1,20 @@
-//! Clipboard page (the Clipboard add-on): recent copied text, newest first,
-//! kept as many and as long as Settings > Clipboard says.
+//! Clipboard page (the Clipboard add-on): recent copied text and pictures,
+//! newest first, kept as many and as long as Settings > Clipboard says.
 //!
-//! * Click a row to put that text back on the clipboard ("Copied" flash).
+//! * Click a row to put that text or picture back on the clipboard ("Copied" flash).
 //! * Hover a row for pin / remove actions; pinned rows survive "Clear" and
 //!   eviction.
 //! * "Clear" and a row's remove can be undone for a few seconds.
 //! * Mouse wheel scrolls (smoothly) with soft fades at the clipped edges.
 
 use crate::commands::Command;
-use crate::gfx::{TextStyle, Weight};
+use crate::gfx::{Image, TextStyle, Weight};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::ui::{wid, wid_n, PillStyle, Resp, Ui, PILL_GAP, PILL_SMALL};
 use poni_core::cliphist::{preview, ClipHistory, ClipItem};
 use poni_core::geom::{palette, Color, Rect};
+use poni_core::names::fmt_bytes;
 use poni_core::svgpath::Seg;
 use std::cell::{Cell, RefCell};
 
@@ -23,6 +24,11 @@ const HEAD_GAP: f32 = 8.0;
 const ROW_H: f32 = 32.0;
 const ROW_GAP: f32 = 2.0;
 const PITCH: f32 = ROW_H + ROW_GAP;
+/// A picture's row, and the column its thumbnail sits in.
+const PIC_H: f32 = 56.0;
+const THUMB_W: f32 = 84.0;
+const THUMB_H: f32 = 46.0;
+const THUMB_GAP: f32 = 10.0;
 const ROW_RADIUS: f32 = 10.0;
 /// Row backgrounds bleed this far into the page padding, so the row text
 /// shares the content column's left edge with the summary row.
@@ -51,8 +57,16 @@ pub fn height(st: &AppState) -> f32 {
     if !st.clipboard_on() || st.clip.is_empty() {
         return MIN_H;
     }
-    let n = st.clip.len().min(MAX_VISIBLE) as f32;
-    (HEAD_H + HEAD_GAP + n * PITCH - ROW_GAP).clamp(MIN_H, MAX_H)
+    (HEAD_H + HEAD_GAP + content_height(&st.clip)).clamp(MIN_H, MAX_H)
+}
+
+fn row_height(it: &ClipItem) -> f32 {
+    if it.image.is_some() { PIC_H } else { ROW_H }
+}
+
+/// The whole list's height, all rows.
+fn content_height(clip: &ClipHistory) -> f32 {
+    (clip.iter().map(|it| row_height(it) + ROW_GAP).sum::<f32>() - ROW_GAP).max(0.0)
 }
 
 /// When the Undo pill expires (the page needs a frame then), if one is up.
@@ -73,7 +87,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     if st.clip.is_empty() {
         st.ui.clip_scroll = 0.0;
         st.ui.clip_flash = None;
-        super::empty_state(ui, area, Icon::Clipboard, "Nothing copied yet", "Text you copy shows up here");
+        super::empty_state(ui, area, Icon::Clipboard, "Nothing copied yet", "Text and pictures you copy show up here");
         return;
     }
     let list = Rect::new(rest.x, rest.y + HEAD_GAP, rest.w, (rest.h - HEAD_GAP).max(0.0));
@@ -140,7 +154,7 @@ enum RowAction {
 
 fn draw_list(ui: &mut Ui, st: &mut AppState, list: Rect, card: Option<(Rect, f32)>) {
     let n = st.clip.len();
-    let content_h = n as f32 * PITCH - ROW_GAP;
+    let content_h = content_height(&st.clip);
     let max_scroll = (content_h - list.h).max(0.0);
 
     // Only claim the wheel when there is something to scroll; otherwise the
@@ -164,8 +178,6 @@ fn draw_list(ui: &mut Ui, st: &mut AppState, list: Rect, card: Option<(Rect, f32
         ui.request_anim();
     }
 
-    let first = (scroll / PITCH).floor().max(0.0) as usize;
-    let last = (((scroll + list.h) / PITCH).ceil().max(0.0) as usize).min(n);
     let mut action: Option<RowAction> = None;
 
     // The clip and the fades include the rows' bleed into the padding.
@@ -173,18 +185,37 @@ fn draw_list(ui: &mut Ui, st: &mut AppState, list: Rect, card: Option<(Rect, f32
     ui.c.clip(wide);
     // While the list glides its rows move between pixels; at rest they sit on whole pixels.
     let snap_was = ui.c.set_text_snap(scroll == st.ui.clip_scroll);
-    for i in first..last {
-        let Some(item) = st.clip.get(i) else { break };
-        let row = Rect::new(list.x, list.y + i as f32 * PITCH - scroll, list.w, ROW_H);
+    // Thumbnails of the rows seen for the first time.
+    let mut wanted: Vec<String> = Vec::new();
+    let mut top = 0.0;
+    for (i, item) in st.clip.iter().enumerate() {
+        let h = row_height(item);
+        let row = Rect::new(list.x, list.y + top - scroll, list.w, h);
+        top += h + ROW_GAP;
+        if row.bottom() <= list.y || row.y >= list.bottom() {
+            continue;
+        }
         let flash_t = match flash {
             Some((fi, t0)) if fi == i => Some((now - t0) as f32),
             _ => None,
         };
-        if let Some(a) = draw_row(ui, st.accent, st.unix, i, item, row, list, flash_t, card) {
+        let thumb = item.image.as_ref().and_then(|im| {
+            let got = st.clip_thumbs.get(&im.id);
+            if got.is_none() {
+                wanted.push(im.id.clone());
+            }
+            got.and_then(Option::as_ref)
+        });
+        if let Some(a) = draw_row(ui, st.accent, st.unix, i, item, thumb, row, list, flash_t, card) {
             action = Some(a);
         }
     }
     ui.c.set_text_snap(snap_was);
+    if !wanted.is_empty() {
+        // Noted as asked right away, so each is asked for once.
+        st.clip_thumbs.extend(wanted.iter().map(|id| (id.clone(), None)));
+        st.cmd(Command::ClipThumbs(wanted));
+    }
     // Fades where rows are cut off, stronger the more is hidden.
     fade_edge(ui, Rect::new(wide.x, wide.y, wide.w, FADE_H), true, (scroll / FADE_H).min(1.0));
     fade_edge(ui, Rect::new(wide.x, wide.bottom() - FADE_H, wide.w, FADE_H), false, ((max_scroll - scroll) / FADE_H).min(1.0));
@@ -197,8 +228,11 @@ fn draw_list(ui: &mut Ui, st: &mut AppState, list: Rect, card: Option<(Rect, f32
     match action {
         Some(RowAction::Copy(i)) => {
             if let Some(it) = st.clip.get(i) {
-                let text = it.text.clone();
-                st.cmd(Command::CopyText(text));
+                let copy = match &it.image {
+                    Some(im) => Command::CopyClip(im.id.clone()),
+                    None => Command::CopyText(it.text.clone()),
+                };
+                st.cmd(copy);
                 st.ui.clip_flash = Some((i, st.now));
                 ui.request_anim();
             }
@@ -229,6 +263,7 @@ fn draw_row(
     unix: i64,
     i: usize,
     item: &ClipItem,
+    thumb: Option<&Image>,
     row: Rect,
     list: Rect,
     flash_t: Option<f32>,
@@ -270,9 +305,29 @@ fn draw_row(
         fill_box(ui, card, bg_r, ROW_RADIUS, palette::GREEN.with_alpha(0.16 * a));
     }
 
-    // Preview text, on the content column's left edge.
+    // Preview text (or the picture), on the content column's left edge.
     let text_r = Rect::new(row.x, row.y, (row.w - TRAIL_W - 8.0).max(0.0), row.h);
-    ui.c.text(&row_preview(&item.text), text_r, &TextStyle::body());
+    match &item.image {
+        None => {
+            ui.c.text(&row_preview(&item.text), text_r, &TextStyle::body());
+        }
+        Some(im) => {
+            let (w, h) = thumb_size(im.w, im.h);
+            let pic = Rect::new(snap(row.x + (THUMB_W - w) / 2.0, scale), snap(row.y + (row.h - h) / 2.0, scale), w, h);
+            let radius = 6.0f32.min(w / 2.0).min(h / 2.0);
+            match thumb {
+                Some(img) => ui.c.image(img, pic, radius),
+                None => ui.c.fill_rrect(pic, radius, palette::SURFACE),
+            }
+            // A hairline, so a picture the colour of the island still has an edge.
+            ui.c.stroke_rrect(pic, radius, Color::white(0.18), 1.0 / scale);
+            let x = row.x + THUMB_W + THUMB_GAP;
+            let line_w = (text_r.right() - x).max(0.0);
+            ui.c.text(&format!("{} \u{d7} {}", im.w, im.h), Rect::new(x, row.y + 9.0, line_w, 20.0), &TextStyle::body());
+            let about = format!("PNG \u{b7} {}", fmt_bytes(im.bytes));
+            ui.c.text(&about, Rect::new(x, row.y + 29.0, line_w, 18.0), &TextStyle::footnote().color(palette::TEXT_DIM));
+        }
+    }
 
     // Trailing zone, ending on the content column's right edge.
     let cy = row.center().y;
@@ -341,6 +396,33 @@ fn remember(before: Vec<ClipItem>, removed: Vec<ClipItem>, now: f64) {
         return;
     }
     UNDO.with(|u| *u.borrow_mut() = Some(Undo { before, removed, at: now }));
+    stamp_undo();
+}
+
+thread_local! {
+    /// Bumped whenever what Undo holds changes, so the app knows when to
+    /// look for picture files nothing names.
+    static UNDO_STAMP: Cell<u64> = const { Cell::new(0) };
+}
+
+fn stamp_undo() {
+    UNDO_STAMP.with(|s| s.set(s.get() + 1));
+}
+
+pub fn undo_stamp() -> u64 {
+    UNDO_STAMP.with(Cell::get)
+}
+
+/// The pictures Undo can still bring back.
+pub fn undo_ids() -> Vec<String> {
+    UNDO.with(|u| u.borrow().iter().flat_map(|u| &u.removed).filter_map(|it| it.image.as_ref().map(|i| i.id.clone())).collect())
+}
+
+/// The island closed: an Undo that holds pictures goes, and their files.
+pub fn forget_picture_undo() {
+    if !undo_ids().is_empty() {
+        take_undo();
+    }
 }
 
 /// Whether an Undo is still on offer; drops an expired snapshot.
@@ -348,14 +430,15 @@ fn undo_live(now: f64) -> bool {
     UNDO.with(|u| {
         let mut u = u.borrow_mut();
         let live = u.as_ref().is_some_and(|x| now >= x.at && now - x.at < UNDO_SECS);
-        if !live {
-            *u = None;
+        if !live && u.take().is_some() {
+            stamp_undo();
         }
         live
     })
 }
 
 fn take_undo() -> Option<Undo> {
+    stamp_undo();
     UNDO.with(|u| u.borrow_mut().take())
 }
 
@@ -363,12 +446,11 @@ fn take_undo() -> Option<Undo> {
 /// on top; a removed text that has been copied again is not duplicated.
 fn restore(clip: &mut ClipHistory, u: &Undo) {
     let current: Vec<ClipItem> = clip.iter().cloned().collect();
-    let same = |a: &ClipItem, b: &ClipItem| a.text == b.text && a.at_unix == b.at_unix;
-    let mut out: Vec<ClipItem> = current.iter().filter(|c| !u.before.iter().any(|b| same(b, c))).cloned().collect();
+    let mut out: Vec<ClipItem> = current.iter().filter(|c| !u.before.iter().any(|b| b.same_entry(c))).cloned().collect();
     for b in &u.before {
-        if let Some(c) = current.iter().find(|c| same(c, b)) {
+        if let Some(c) = current.iter().find(|c| c.same_entry(b)) {
             out.push(c.clone());
-        } else if u.removed.iter().any(|r| same(r, b)) && !current.iter().any(|c| c.text == b.text) {
+        } else if u.removed.iter().any(|r| r.same_entry(b)) && !current.iter().any(|c| c.same_content(b)) {
             out.push(b.clone());
         }
     }
@@ -451,11 +533,21 @@ fn row_preview(text: &str) -> String {
     p
 }
 
-/// Stable per-item id component (content head + length + capture time), so a
-/// press that straddles a list change can't hit a different row.
+/// The thumbnail's box in DIPs: the picture's shape, within the column,
+/// never larger than its pixels.
+fn thumb_size(w: u32, h: u32) -> (f32, f32) {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let s = (THUMB_W / w).min(THUMB_H / h).min(1.0);
+    ((w * s).max(2.0), (h * s).max(2.0))
+}
+
+/// Stable per-item id component (content head or picture id + length +
+/// capture time), so a press that straddles a list change can't hit a
+/// different row.
 fn item_key(it: &ClipItem) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in it.text.as_bytes().iter().take(256) {
+    let content = it.image.as_ref().map_or(it.text.as_str(), |i| i.id.as_str());
+    for &b in content.as_bytes().iter().take(256) {
         h ^= b as u64;
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -560,6 +652,19 @@ mod tests {
     fn page_heights() {
         assert_eq!(MAX_H, 204.0);
         assert!(MIN_H <= MAX_H);
+    }
+
+    #[test]
+    fn picture_rows_are_taller_and_thumbnails_keep_their_shape() {
+        let mut c = ClipHistory::new(30);
+        c.push("a", 1);
+        let pic = poni_core::cliphist::ClipImage { id: "ab".into(), hash: "h".into(), w: 1920, h: 1080, bytes: 1 };
+        c.push_image(pic, 2);
+        assert_eq!(content_height(&c), PIC_H + ROW_GAP + ROW_H);
+        let (w, h) = thumb_size(1920, 1080);
+        assert!((w - THUMB_H * 16.0 / 9.0).abs() < 0.01 && (h - THUMB_H).abs() < 0.01);
+        assert_eq!(thumb_size(20, 10), (20.0, 10.0));
+        assert_eq!(thumb_size(100_000, 10), (84.0, 2.0));
     }
 
     fn texts(c: &ClipHistory) -> Vec<(String, bool)> {

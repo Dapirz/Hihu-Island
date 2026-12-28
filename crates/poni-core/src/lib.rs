@@ -10,6 +10,7 @@ pub mod agenda;
 pub mod backup;
 pub mod cliphist;
 pub mod datetime;
+pub mod dib;
 pub mod frametime;
 pub mod geom;
 pub mod glass;

@@ -78,7 +78,7 @@ changed). Pages never call services; they push a `Command`, run after the frame.
 | `poni-clip` | Clipboard add-on on |
 | `poni-backdrop` | Glass theme, while the island can be seen and no full-screen app is in front |
 | `poni-thumbs` | from the first Shelf thumbnail |
-| `poni-shell`, `poni-cities`, `poni-location`, `poni-romaji`, `poni-notify-*`, `poni-screen-*`, `poni-clip-save`, `autostart` | for one job, then gone |
+| `poni-shell`, `poni-cities`, `poni-location`, `poni-romaji`, `poni-notify-*`, `poni-screen-*`, `poni-clip-*` (saving the history; keeping, copying back, showing and deleting its pictures), `autostart` | for one job, then gone |
 
 Without a thread of their own: the keyboard hook (`services/keys.rs`, installed only
 while a pop-up needs it), the notification listener (Windows calls it; exists only while
@@ -221,7 +221,7 @@ An add-on with no files is just a switch.
 | Where | What |
 |---|---|
 | `%APPDATA%\Hihu\` | `settings.json`, `data.json` (tasks, events, shelf, focus counts, script), `screentime.json`, `banners.json` (Windows' banner settings to put back) |
-| `%LOCALAPPDATA%\Hihu\` | `hihu.log`, `lyrics\`, `addons\`, `clipboard.bin` (sealed with DPAPI) |
+| `%LOCALAPPDATA%\Hihu\` | `hihu.log`, `lyrics\`, `addons\`, `clipboard.bin` and `clips\` (the history's pictures; sealed with DPAPI) |
 | `Documents\Hihu Island\Backups\` | exported backups (settings and data, no secrets) |
 
 `PONI_HOME` moves all three into one folder (the self-test uses it).

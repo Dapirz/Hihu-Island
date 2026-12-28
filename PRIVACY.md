@@ -14,7 +14,7 @@ Hihu Island is a fork of Oyenza Studio. A few features still use servers that Oy
 
 **Screen time, only while that add-on is on.** It counts how long each app is in front: when another window comes to the front, Windows says so, and Hihu Island notes which program it belongs to (its name and where it is, for its icon). It stops counting while the PC is locked, its screen is off, or nobody has touched it for 5 minutes. It keeps today and the six days before on your PC and sends nothing anywhere; switching the add-on off deletes them.
 
-**Clipboard history, only while that add-on is on.** It remembers the text you copy, as many copies and for as long as you set in Settings > Clipboard, so you can copy one again from its page. It reads the clipboard only when Windows says something new was copied, skips copies that password managers mark as not to be recorded, and sends nothing anywhere. The history is saved on your PC, sealed so only your Windows account can read it; switching the add-on off deletes it.
+**Clipboard history, only while that add-on is on.** It remembers the text and, unless you switch Pictures too off, the pictures you copy (up to 20, 100 MB in all), as many copies and for as long as you set in Settings > Clipboard, so you can copy one again from its page. It reads the clipboard only when Windows says something new was copied, skips copies that password managers mark as not to be recorded, and sends nothing anywhere. The history is saved on your PC, sealed so only your Windows account can read it; switching the add-on off deletes it.
 
 **The Glass theme reads the screen behind the island, only while it's on.** To bend what's under the island, Hihu Island copies the part of your screen behind its window whenever something there changes. It doesn't copy while the island is hidden, while a full-screen app is in front, or while the PC is locked. The copy stays in your PC's memory and on its graphics card, and each new copy replaces the last. It is never saved, shown anywhere else or sent anywhere. While Glass is on, Windows leaves Hihu Island out of screenshots, screen recordings and screen sharing. Switch to another theme to stop both.
 
@@ -30,6 +30,6 @@ Nothing else is sent anywhere. Music, volume, Bluetooth battery levels and the c
 | Lyrics cache and a log file (the log names songs that were looked up, to help fix problems) | `%LOCALAPPDATA%\Hihu\` |
 | Screen time, while that add-on is on: each app's time in front, per day, for 7 days | `%APPDATA%\Hihu\screentime.json` |
 | Backups you export (settings, tasks, calendar events, the Shelf's list), only when you press Export | `Documents\Hihu Island\Backups\` |
-| Clipboard history, while that add-on is on (the text you copied, kept as long as you set), sealed the same way | `%LOCALAPPDATA%\Hihu\clipboard.bin` |
+| Clipboard history, while that add-on is on (the text and pictures you copied, kept as long as you set), sealed the same way | `%LOCALAPPDATA%\Hihu\clipboard.bin`, pictures in `%LOCALAPPDATA%\Hihu\clips\` |
 | Files of the add-ons you switched on, deleted when you switch the add-on off | `%LOCALAPPDATA%\Hihu\addons\` |
 | The Glass theme's copy of the screen behind the island, only while Glass is on | Memory only, never written to disk |

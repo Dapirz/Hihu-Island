@@ -534,6 +534,12 @@ enum Scene {
     PrayerLong,
     /// Prayer times: the place picker, coordinates typed: their one row.
     PrayerPickerPoint,
+    /// The Clipboard page: text and pictures (wide, tall, pinned), at the
+    /// top and scrolled to the end.
+    ClipPictures,
+    ClipPicturesEnd,
+    /// ...and with nothing copied yet.
+    ClipEmpty,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -599,7 +605,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 87] = [
+const SCENES: [Scene; 90] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -717,6 +723,10 @@ const SCENES: [Scene; 87] = [
     Scene::GraphDot,
     // Coordinates typed in the place picker.
     Scene::PrayerPickerPoint,
+    // Appended so the numbers above stay: the Clipboard page's pictures.
+    Scene::ClipPictures,
+    Scene::ClipPicturesEnd,
+    Scene::ClipEmpty,
 ];
 
 impl Scene {
@@ -733,6 +743,9 @@ impl Scene {
             Scene::OutputHud => "output-hud".into(),
             Scene::FocusIdle => "page-focus-idle".into(),
             Scene::PrayerPickerPoint => "page-prayer-picker-point".into(),
+            Scene::ClipPictures => "page-clipboard-pictures".into(),
+            Scene::ClipPicturesEnd => "page-clipboard-pictures-end".into(),
+            Scene::ClipEmpty => "page-clipboard-empty".into(),
             Scene::Page(p) => format!("page-{}", p.key()),
             Scene::ShelfDrop => "page-shelf-drop".into(),
             Scene::ShelfEmpty => "page-shelf-empty".into(),
@@ -825,6 +838,7 @@ impl Scene {
             Scene::IslandOpenAtEdge | Scene::LyricsOther | Scene::LyricsOtherLooking | Scene::LyricsBrowse => Some(PageKind::Media),
             Scene::TaskDuePicker => Some(PageKind::Tasks),
             Scene::TodayRepeat => Some(PageKind::Today),
+            Scene::ClipPictures | Scene::ClipPicturesEnd | Scene::ClipEmpty => Some(PageKind::Clipboard),
             _ => None,
         }
     }
@@ -2235,6 +2249,10 @@ impl SelfTest {
             st.lyrics = LyricsState::default();
         }
 
+        let clipboard = matches!(scene, Scene::ClipPictures | Scene::ClipPicturesEnd | Scene::ClipEmpty);
+        st.addons.insert(poni_core::addons::CLIPBOARD.id, if clipboard { AddonStatus::Ready } else { AddonStatus::Off });
+        seed_clipboard(st, scene);
+
         st.pomodoro.phase = PomoPhase::Focus;
         st.pomodoro.cycle_done = 1;
         // With an output known, the lyrics offer its timing on hover.
@@ -2972,6 +2990,11 @@ impl SelfTest {
             checks.push(check("point-row", row && asked == 0 && found == 0, format!("row {row}, {asked} city files asked for, {found} cities found")));
             checks.push(point_times_check(&mut app.st));
         }
+        if matches!(scene, Scene::ClipPictures | Scene::ClipPicturesEnd) {
+            let n = app.st.clip.image_ids().count();
+            let shown = app.st.clip_thumbs.values().filter(|t| t.is_some()).count();
+            checks.push(check("clip-pictures", n == 3 && shown == 3, format!("{n} pictures, {shown} thumbnails kept")));
+        }
         if scene == Scene::TaskDuePicker {
             let at = app.selftest_hit_center(crate::ui::wid_n("tasks.pick.quick", 1));
             checks.push(check("due-picker", at.is_some(), format!("Tomorrow {}", if at.is_some() { "there" } else { "missing" })));
@@ -3239,6 +3262,47 @@ impl SelfTest {
 }
 
 // ---------------------------------------------------------------- fixtures
+
+/// The Clipboard page's scenes: three made-up pictures between copied words,
+/// their thumbnails drawn here (no files). The history is empty elsewhere.
+fn seed_clipboard(st: &mut AppState, scene: Scene) {
+    st.ui.clip_flash = None;
+    st.ui.clip_scroll = if scene == Scene::ClipPicturesEnd { 1000.0 } else { 0.0 };
+    if !matches!(scene, Scene::ClipPictures | Scene::ClipPicturesEnd) {
+        st.clip = Default::default();
+        return;
+    }
+    if !st.clip.is_empty() {
+        return;
+    }
+    let unix = st.unix;
+    let mut clip = poni_core::cliphist::ClipHistory::new(25);
+    let pic = |id: &str, w: u32, h: u32, bytes: u64| poni_core::cliphist::ClipImage { id: id.into(), hash: id.into(), w, h, bytes };
+    clip.push("https://example.com/harbor/walking-tour", unix - 7200);
+    clip.push_image(pic("c3", 800, 600, 88_000), unix - 3600);
+    clip.toggle_pin(0);
+    clip.push_image(pic("b2", 600, 1400, 240_000), unix - 900);
+    clip.push("Ferry leaves at 09:40 from pier 3", unix - 300);
+    clip.push_image(pic("a1", 1920, 1080, 1_412_000), unix - 30);
+    st.clip = clip;
+    // Thumbnails as kept: at most 192 on the long side.
+    let thumb = |w: u32, h: u32, colour: &dyn Fn(u32, u32) -> [u8; 3]| {
+        let px = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| {
+            let [r, g, b] = colour(x, y);
+            [b, g, r, 255]
+        });
+        ImageData::new(w, h, px.collect())
+    };
+    st.clip_thumbs = [
+        ("a1", thumb(192, 108, &|x, y| [(40 + x) as u8, (90 + y) as u8, 200])),
+        ("b2", thumb(82, 192, &|x, y| [220, (60 + y) as u8, (60 + x) as u8])),
+        // A white page with lines of "text": the hairline's picture.
+        ("c3", thumb(192, 144, &|x, y| if y % 18 < 5 && (16..170).contains(&x) && y > 14 && y < 130 { [110, 110, 120] } else { [250, 250, 250] })),
+    ]
+    .into_iter()
+    .map(|(id, img)| (id.to_string(), Some(img)))
+    .collect();
+}
 
 fn seed_tasks(st: &mut AppState) {
     let unix = st.unix;

@@ -97,6 +97,15 @@ impl App {
                     self.request_frame();
                 }
             }
+            AppEvent::ClipboardPicture { image, at_unix } => self.clip_captured(image, at_unix),
+            AppEvent::ClipboardReady { ticket, png, dib } => self.clip_ready(ticket, &png, &dib),
+            AppEvent::ClipThumb { id, image } => {
+                // Not asked for any more once the page closed.
+                if let Some(slot) = self.st.clip_thumbs.get_mut(&id) {
+                    *slot = image;
+                    self.request_frame();
+                }
+            }
             AppEvent::Ping(rtt) => {
                 if self.pinger.is_some() {
                     let h = &mut self.st.ping_history;
@@ -534,7 +543,15 @@ impl App {
         for c in cmds {
             match c {
                 Command::ScreenIcons(list) => self.screen_icons(list),
+                Command::CopyClip(id) => self.clip_copy(id),
+                Command::ClipThumbs(ids) => {
+                    if self.selftest.is_none() {
+                        services::clipboard::load_thumbs(ids, self.sink.clone());
+                    }
+                }
                 Command::CopyText(t) => {
+                    // A picture still being read back mustn't replace it.
+                    self.clip_ticket += 1;
                     self.own_clip = services::clipboard::set_text(self.helper, &t).then_some(t);
                 }
                 Command::Media(m) => {

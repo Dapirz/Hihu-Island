@@ -1423,6 +1423,11 @@ impl Gfx {
         }
     }
 
+    /// [`Canvas::forget_image`] outside a frame: a picture that's let go of.
+    pub fn forget_image(&mut self, img: &Image) {
+        self.bitmaps.remove(&img.id);
+    }
+
     /// Text layouts in the cache (self-test).
     pub fn layouts_kept(&self) -> usize {
         self.layouts.len()
