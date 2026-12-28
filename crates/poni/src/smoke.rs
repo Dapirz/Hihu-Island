@@ -71,10 +71,11 @@ pub fn on(theme: Theme) -> bool {
     theme == Theme::Smoke
 }
 
-/// The closed music island in this module's two rows: Classic, Smoke and
-/// Glass, while Settings says two rows (Pill and Diorama have their own).
+/// The closed music island in this module's two rows: Classic, Smoke,
+/// Glass and Aurora, while Settings says two rows (Pill, Edge light and
+/// Diorama have their own).
 pub fn two_rows(st: &AppState) -> bool {
-    matches!(st.settings.theme, Theme::Classic | Theme::Smoke | Theme::Glass) && st.settings.music_two_rows
+    matches!(st.settings.theme, Theme::Classic | Theme::Smoke | Theme::Glass | Theme::Aurora) && st.settings.music_two_rows
 }
 
 /// How opaque the closed island's black is (the Transparency setting).

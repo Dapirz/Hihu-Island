@@ -203,15 +203,17 @@ An add-on with no files is just a switch.
 
 ## Themes
 
-`Theme`: Classic, Smoke, Glass, Pill, Diorama. Colours per theme are in `poni_core::look`.
+`Theme`: Classic, Smoke, Glass, Pill, Diorama, EdgeLight, Aurora. Colours per theme are in `poni_core::look`.
 
 | Theme | Where it draws |
 |---|---|
 | Classic | `App::frame` paints the notch, `activities.rs` its content |
-| Smoke | Classic in translucent black (`smoke::ground`). `smoke.rs` also has the two-row music island used by Classic, Smoke and Glass (`smoke::two_rows`) |
+| Smoke | Classic in translucent black (`smoke::ground`). `smoke.rs` also has the two-row music island used by Classic, Smoke, Glass and Aurora (`smoke::two_rows`) |
 | Glass | `services/backdrop.rs` copies the screen under the island, `glass.rs` with `res/glass.hlsl` bends and frosts it (maths in `poni_core::glass`, HDR in `poni_core::hdr`). GPU only, else smoked glass |
 | Pill | floats `pill::TOP_GAP` below the edge; `pill/` through the hooks `pill::geom`, `draw`, `is_live`, `next_wake` |
 | Diorama | the Pill island; its resting pill is `pill/diorama.rs` drawing `studio_diorama`'s picture |
+| EdgeLight | the Pill island without its hairline; `edge.rs` draws the ring just inside the edge: what it shows (`edge::target`), how a jump eases (`edge::Ring`, `App::ring`), its path by length (`edge::segments`, `Canvas::edge_ring`) and the one wake while only a song moves it (`edge::next_wake`) |
+| Aurora | the Classic island; `aurora.rs` paints its ground, a gradient into indigo or the cover's shade (`App::tint`), kept brush in `Canvas::fill_path_kept` |
 
 ## Data
 

@@ -56,14 +56,15 @@ thread_local! {
 }
 
 /// The idle looks a theme offers, in the pickers' order. Status is the Pill
-/// theme's own: the other themes draw the clock for it. Diorama rests as
+/// theme's own (and Edge light's, which is Pill with a ring): the other
+/// themes draw the clock for it. Diorama rests as
 /// its picture, with the time in it (Clock) or without (Minimal), or
 /// hidden: it has no eyes.
 pub fn looks(theme: Theme) -> &'static [IdleStyle] {
     const ALL: [IdleStyle; 5] = [IdleStyle::Clock, IdleStyle::Eyes, IdleStyle::Minimal, IdleStyle::Hidden, IdleStyle::Status];
     const DIORAMA: [IdleStyle; 3] = [IdleStyle::Clock, IdleStyle::Minimal, IdleStyle::Hidden];
     match theme {
-        Theme::Pill => &ALL,
+        Theme::Pill | Theme::EdgeLight => &ALL,
         Theme::Diorama => &DIORAMA,
         _ => &ALL[..4],
     }
@@ -75,7 +76,7 @@ pub fn looks(theme: Theme) -> &'static [IdleStyle] {
 /// theme).
 pub fn shown(theme: Theme, style: IdleStyle) -> IdleStyle {
     match style {
-        IdleStyle::Status if theme != Theme::Pill => IdleStyle::Clock,
+        IdleStyle::Status if !matches!(theme, Theme::Pill | Theme::EdgeLight) => IdleStyle::Clock,
         IdleStyle::Eyes if theme == Theme::Diorama => IdleStyle::Minimal,
         _ => style,
     }

@@ -5,8 +5,10 @@
 //! card. Everything else (pages' behaviour, services, settings) is shared
 //! with the other themes.
 //!
-//! The Diorama theme is this island too ([`on`] is true for both): only its
-//! resting pill differs, a small window onto a pixel-art place ([`diorama`]).
+//! The Diorama and Edge light themes are this island too ([`on`] is true for
+//! them): Diorama's resting pill is a small window onto a pixel-art place
+//! ([`diorama`]), and Edge light trades the hairline for a ring round the
+//! edge (`crate::edge`).
 //!
 //! How it plugs in: `poni_core::look::PILL` has `Shape::Pill`, the island
 //! floats [`TOP_GAP`] below the edge (`Island::set_floating`), [`shape`]
@@ -45,10 +47,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// The island floats this far below the screen's top edge (DIPs).
 pub const TOP_GAP: f32 = 8.0;
 
-/// The island floats and lays itself out the Pill way: in the Pill theme
-/// and in Diorama, which is Pill with a picture in its resting capsule.
+/// The island floats and lays itself out the Pill way: in the Pill theme,
+/// in Edge light, which is Pill with a ring round it, and in Diorama, which
+/// is Pill with a picture in its resting capsule.
 pub fn on(theme: Theme) -> bool {
-    matches!(theme, Theme::Pill | Theme::Diorama)
+    matches!(theme, Theme::Pill | Theme::Diorama | Theme::EdgeLight)
 }
 
 /// The look the island paints in this frame: the theme's

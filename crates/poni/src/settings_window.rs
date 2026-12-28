@@ -72,9 +72,10 @@ const KNOB_INSET: f32 = 2.0;
 const STEP_BTN: f32 = 26.0;
 const STEP_VALUE_W: f32 = 84.0;
 /// The Appearance section's theme cards: three to a row, each a column of
-/// the content wide, so the rows end where the groups under them do.
+/// the content wide, so the rows end where the groups under them do. Their
+/// height lets all three rows show at once (the group under them scrolls).
 const THEME_COLS: usize = 3;
-const THEME_CARD_H: f32 = 154.0;
+const THEME_CARD_H: f32 = 152.0;
 const THEME_PREVIEW_H: f32 = 74.0;
 const THEME_GAP: f32 = 12.0;
 /// A card's line of words wraps at this measure, not at the card's width:
@@ -455,12 +456,14 @@ const SYURUQ_BEFORE: [(u32, &str); 4] = [(0, "Off"), (5, "5 min"), (10, "10 min"
 const SOUNDS: [(PrayerSound, &str); 3] = [(PrayerSound::Adzan, "Adzan"), (PrayerSound::Tone, "Tone"), (PrayerSound::Silent, "Silent")];
 /// Whose times and Hijri dates (the Prayer page's place picker has the same).
 const FOLLOWS: [(PrayerFollow, &str); 2] = [(PrayerFollow::Kemenag, "Kemenag"), (PrayerFollow::Muhammadiyah, "Muhammadiyah (KHGT)")];
-const THEMES: [(Theme, &str, &str); 5] = [
+const THEMES: [(Theme, &str, &str); 7] = [
     (Theme::Classic, "Classic", "A black island at the top edge"),
     (Theme::Smoke, "Smoke", "See-through black, song on two rows"),
     (Theme::Glass, "Glass", "Frosted glass over your screen"),
     (Theme::Pill, "Pill", "Floats just below the top edge"),
     (Theme::Diorama, "Diorama", "A little place that keeps your day"),
+    (Theme::EdgeLight, "Edge light", "The edge shows how far the song is"),
+    (Theme::Aurora, "Aurora", "Black fading into the cover's colour"),
 ];
 /// Start with Windows.
 const AUTOSTART: (&str, &str) = ("Start with Windows", "Opens Hihu Island when you sign in");
@@ -592,8 +595,8 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     switch(Key::MediaActivity, "Show what's playing", Some("The song and its cover on the closed island"), s.show_media_activity),
                     item(Key::SongTitle, "Title without lyrics", Some("For songs without synced lyrics"), Ctl::Choice(names(&SONG_TITLE), chosen(&SONG_TITLE, s.song_title_stays))),
                     item(Key::PausedLinger, "After pausing", Some("How long the paused song stays"), Ctl::Choice(names(&PAUSED_LINGER), chosen(&PAUSED_LINGER, s.paused_linger_s))),
-                    switch(Key::MusicTwoRows, "Two rows", Some("The time and the bars over the line (Classic, Smoke, Glass)"), s.music_two_rows),
-                    switch(Key::CoverTint, "Cover's colour", Some("The island takes a shade of the song's cover (Classic, Smoke, Pill)"), s.cover_tint),
+                    switch(Key::MusicTwoRows, "Two rows", Some("The time and the bars over the line (Classic, Smoke, Glass, Aurora)"), s.music_two_rows),
+                    switch(Key::CoverTint, "Cover's colour", Some("The island takes a shade of the song's cover (Classic, Smoke, Pill, Aurora)"), s.cover_tint),
                     switch(Key::MusicClock, "Clock", Some("The time in the middle of the two rows"), s.music_clock),
                     switch(Key::MusicProgress, "Progress bar", Some("How far the song has played, along the bottom (two rows)"), s.music_progress),
                     item(Key::MusicFps, "Frame rate", Some("While music plays; lower uses less CPU"), Ctl::Choice(names(&MUSIC_FPS), chosen(&MUSIC_FPS, s.music_fps))),
@@ -2244,6 +2247,9 @@ fn draw_themes(ui: &mut Ui, st: &mut AppState, r: Rect, view: Rect, sf: &Surface
     }
 }
 
+/// The cover colour on the Edge light and Aurora cards.
+const PREVIEW_SONG: Color = Color::hex(0xE8714A);
+
 thread_local! {
     /// The Diorama card's picture and the scale (pixels per DIP) it was
     /// painted for: painted when the card first shows, kept while the
@@ -2287,9 +2293,10 @@ fn diorama_spot(screen: Rect, px: (u32, u32), scale: f32) -> Rect {
     Rect::new(snap(screen.center().x - w / 2.0), snap(screen.y + DIORAMA_FLOAT), w, h)
 }
 
-/// A theme's island on a small screen: hanging from its top edge, glass,
-/// floating below it, or floating there as Diorama's
-/// picture. Drawn as it is, in either mode.
+/// A theme's island on a small screen: hanging from its top edge (Aurora's
+/// fading into a colour), glass, floating below it (Edge light's with its
+/// ring), or floating there as Diorama's picture. Drawn as it is, in either
+/// mode.
 fn draw_theme_preview(c: &mut Canvas, theme: Theme, screen: Rect) {
     c.clip(screen);
     c.fill_rrect(screen, 7.0, WALLPAPER);
@@ -2311,6 +2318,21 @@ fn draw_theme_preview(c: &mut Canvas, theme: Theme, screen: Rect) {
             let body = Rect::new(cx - 36.0, screen.y + THEME_FLOAT, 72.0, 20.0);
             c.fill_rrect(body.offset(0.0, 2.0), 10.0, Color::black(0.25));
             c.fill_rrect(body, 10.0, palette::ISLAND);
+            c.text("10:08", body, &clock.color(palette::TEXT));
+        }
+        Theme::EdgeLight => {
+            let body = Rect::new(cx - 36.0, screen.y + THEME_FLOAT, 72.0, 20.0);
+            c.fill_rrect(body.offset(0.0, 2.0), 10.0, Color::black(0.25));
+            c.fill_rrect(body, 10.0, palette::ISLAND);
+            // A song nearly two thirds through.
+            crate::edge::draw(c, body, 10.0, crate::edge::Shown { share: 0.64, color: PREVIEW_SONG });
+            c.text("10:08", body, &clock.color(palette::TEXT));
+        }
+        Theme::Aurora => {
+            let body = Rect::new(cx - 34.0, screen.y, 68.0, 20.0);
+            let black = Color::black(1.0);
+            let deep = crate::aurora::shade(PREVIEW_SONG);
+            c.fill_path_stops(&crate::gfx::notch_segments(body, 9.0, 5.0), body.y, body.bottom(), &[(0.0, black), (0.25, black), (1.0, deep)]);
             c.text("10:08", body, &clock.color(palette::TEXT));
         }
         Theme::Diorama => {
@@ -2571,12 +2593,14 @@ mod tests {
             Theme::Glass => 2,
             Theme::Pill => 3,
             Theme::Diorama => 4,
+            Theme::EdgeLight => 5,
+            Theme::Aurora => 6,
         }
     }
 
     #[test]
     fn every_theme_has_a_card_in_the_pickers_order() {
-        assert_eq!(THEMES.map(|t| t.1), ["Classic", "Smoke", "Glass", "Pill", "Diorama"]);
+        assert_eq!(THEMES.map(|t| t.1), ["Classic", "Smoke", "Glass", "Pill", "Diorama", "Edge light", "Aurora"]);
         for (i, (theme, name, line)) in THEMES.iter().enumerate() {
             assert_eq!(place(*theme), i, "{name}");
             assert!(!line.is_empty(), "{name} says what it is");
@@ -2588,10 +2612,11 @@ mod tests {
         // The content column: the card less the sidebar and the padding.
         let r = Rect::new(SIDEBAR_W + PAD, CONTENT_Y, CARD_W - SIDEBAR_W - 2.0 * PAD, block_h(&state(), &Block::Themes));
         let cards: Vec<Rect> = (0..THEMES.len()).map(|i| theme_card(r, i)).collect();
-        // Five themes: three, then two, the same size.
+        // Seven themes: three, three, then one, the same size.
         assert_eq!(cards.iter().filter(|c| c.y == cards[0].y).count(), 3);
-        assert_eq!(cards.iter().filter(|c| c.y == cards[3].y).count(), 2);
-        assert_eq!(r.h, GROUP_TITLE_H + 2.0 * THEME_CARD_H + THEME_GAP);
+        assert_eq!(cards.iter().filter(|c| c.y == cards[3].y).count(), 3);
+        assert_eq!(cards.iter().filter(|c| c.y == cards[6].y).count(), 1);
+        assert_eq!(r.h, GROUP_TITLE_H + 3.0 * THEME_CARD_H + 2.0 * THEME_GAP);
         for (i, c) in cards.iter().enumerate() {
             assert_eq!((c.w, c.h), (180.0, THEME_CARD_H), "card {i}");
             assert!(c.x >= r.x && c.right() <= r.right() && c.y >= r.y + GROUP_TITLE_H && c.bottom() <= r.bottom(), "card {i} leaves the block: {c:?}");
@@ -2600,9 +2625,9 @@ mod tests {
                 assert!(apart, "cards {j} and {i} touch");
             }
         }
-        // A row ends where the groups under the cards do, and the second
-        // starts under the first.
-        assert_eq!((cards[0].x, cards[2].right(), cards[3].x), (r.x, r.right(), r.x));
+        // A row ends where the groups under the cards do, and each starts
+        // under the one before.
+        assert_eq!((cards[0].x, cards[2].right(), cards[3].x, cards[6].x), (r.x, r.right(), r.x, r.x));
         // Every card's line keeps its measure, and its little screen has
         // room for the widest island drawn on it with air either side.
         assert!(cards[0].w - 24.0 >= THEME_LINE_W);
@@ -2610,16 +2635,15 @@ mod tests {
     }
 
     #[test]
-    fn appearance_fits_the_window_at_its_full_height_without_scrolling() {
+    fn every_theme_card_shows_without_scrolling() {
         let mut st = state();
-        // In every theme: Pill's fifth idle look is one more choice in its
-        // row, not one more row.
         for (theme, _, _) in THEMES {
             st.settings.theme = theme;
-            let content: f32 = blocks(Section::Appearance, &st).iter().map(|b| block_h(&st, b) + GROUP_GAP).sum();
-            // What the card shows under its title, less the room the scroll
-            // keeps under the last block.
-            assert!(content + 16.0 <= CARD_H - CONTENT_Y - 1.0, "{theme:?}: {content}");
+            let blocks = blocks(Section::Appearance, &st);
+            // The cards come first; the group under them scrolls into view.
+            assert!(matches!(blocks[0], Block::Themes), "{theme:?}");
+            // What the card shows under its title.
+            assert!(block_h(&st, &blocks[0]) <= CARD_H - CONTENT_Y - 1.0, "{theme:?}");
         }
     }
 

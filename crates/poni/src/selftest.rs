@@ -1308,6 +1308,8 @@ impl SelfTest {
             Ok("glass") => Theme::Glass,
             Ok("pill") => Theme::Pill,
             Ok("diorama") => Theme::Diorama,
+            Ok("edge_light") => Theme::EdgeLight,
+            Ok("aurora") => Theme::Aurora,
             _ => Theme::Classic,
         };
         let diorama_run = std::env::var("PONI_SELFTEST_DIORAMA").map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
@@ -2688,13 +2690,32 @@ impl SelfTest {
 
             let look = if self.glass.is_some() { app.selftest_glass_state().2 } else { crate::pill::look(&app.st) };
             // Glass: away from the bright rim, which isn't content.
-            let area = if self.glass.is_some() { Rect::new(body.x + 10.0, body.y, (body.w - 20.0).max(1.0), (body.h - 10.0).max(1.0)) } else { body };
+            // Edge light: inside its ring, which isn't content either.
+            let area = match app.st.settings.theme {
+                _ if self.glass.is_some() => Rect::new(body.x + 10.0, body.y, (body.w - 20.0).max(1.0), (body.h - 10.0).max(1.0)),
+                Theme::EdgeLight => body.inset(3.0, 3.0),
+                _ => body,
+            };
             let lit = frame.content_pixels(area, scale, rgb8(look.ground));
             checks.push(check("content-drawn", lit >= 20, format!("{lit} content pixels inside the island")));
             // Not where the island moved: the backdrop is a page laid out
             // for the island in the middle.
             if let Some(run) = self.glass.filter(|_| !scene.moved()) {
                 self.glass_checks(app, scene, run, &px, w, h, body, scale, &mut checks);
+            }
+            if self.theme == Theme::EdgeLight {
+                ring_checks(&frame, app, scene, body, scale, glows, &mut checks);
+            }
+            // Aurora: the colour at the bottom of the closed island (and
+            // faintly on an open page), sampled left of the content.
+            if self.theme == Theme::Aurora && !glows && body.h >= 24.0 {
+                // (Far enough up that the rounded corner is out of the way.)
+                let y = ((body.bottom() - (body.h * 0.25).clamp(8.0, 40.0)) * scale).floor() as i32;
+                let x = ((body.x + 4.0) * scale).floor() as i32;
+                let want = crate::aurora::color_at(body.h, (y as f32 + 0.5) / scale - body.y, app.selftest_cover());
+                let [b, g, r, a] = frame.at(x, y);
+                let off = [r, g, b].iter().zip(rgb8(want)).map(|(&p, q)| p.abs_diff(q)).max().unwrap_or(0);
+                checks.push(check("aurora-ground", a >= 254 && off <= 6, format!("pixel ({x}, {y}) = rgba({r}, {g}, {b}, {a}), want rgb{:?}", rgb8(want))));
             }
             if pill {
                 // Diorama's night island casts the window's warm glow.
@@ -2807,8 +2828,8 @@ impl SelfTest {
         }
         if matches!(scene, Scene::Media | Scene::Timer) {
             // The cover's shade with the song on the closed island (Classic,
-            // Smoke and Pill), none without it.
-            let themed = !matches!(self.theme, Theme::Glass | Theme::Diorama);
+            // Smoke, Pill and Aurora), none without it.
+            let themed = !matches!(self.theme, Theme::Glass | Theme::Diorama | Theme::EdgeLight);
             let k = app.selftest_tint();
             let want = scene == Scene::Media && themed;
             checks.push(check("cover-tint", if want { k > 0.99 } else { k == 0.0 }, format!("{k:.2} of the cover's shade, want {}", if want { "all" } else { "none" })));
@@ -3479,6 +3500,65 @@ fn pill_checks(frame: &Frame, body: Rect, scale: f32, shadow: [u8; 3], checks: &
         [left, right, bottom].iter().all(|&a| a <= 1),
         format!("edge alpha left {left}, right {right}, bottom {bottom} (want <= 1); {reach}"),
     ));
+}
+
+/// Edge light's ring: what it follows in this scene and how far round, and
+/// that the pixels say so: the top, just right of the middle (where the
+/// colour starts) and just left of it (the track, until nearly all round).
+fn ring_checks(frame: &Frame, app: &App, scene: Scene, body: Rect, scale: f32, glows: bool, checks: &mut Vec<Check>) {
+    use crate::edge::Source;
+    let ring = app.selftest_ring();
+    let song = (TRACK_POS_S / TRACK_LEN_S) as f32;
+    let timer = (1.0 - TIMER_LEFT_S / f64::from(25 * 60)) as f32;
+    // The source's name and, where the scene fixes it, how far round.
+    let want: Option<(&str, Option<f32>)> = match scene {
+        Scene::IdleClock | Scene::IdleEyes | Scene::IdleStatus | Scene::BluetoothHud => Some(("Nothing", Some(0.0))),
+        Scene::Page(_) => Some(("Nothing", Some(0.0))),
+        Scene::Media | Scene::MediaTimer | Scene::MessageOverMusic | Scene::CountdownMusic | Scene::IqomahMusic => Some(("Song", None)),
+        Scene::Timer | Scene::CapsTimer => Some(("Timer", Some(timer))),
+        Scene::VolumeHud | Scene::VolumeMusic => Some(("Volume", Some(0.64))),
+        Scene::ChargingHud => Some(("Power", Some(0.76))),
+        Scene::LowBatteryHud => Some(("Power", Some(f32::from(LOW_BATTERY) / 100.0))),
+        Scene::PrayerCountdown | Scene::PrayerIqomah => Some(("Countdown", None)),
+        _ => None,
+    };
+    if let Some((name, share)) = want {
+        let got = ring.map(|(t, shown)| {
+            let n = match t.source {
+                Source::Nothing => "Nothing",
+                Source::Song(_) => "Song",
+                Source::Volume => "Volume",
+                Source::Brightness => "Brightness",
+                Source::Power => "Power",
+                Source::Timer(_) => "Timer",
+                Source::Countdown(_) => "Countdown",
+            };
+            (n, shown.share, t.share)
+        });
+        let ok = got.is_some_and(|(n, shown, target)| {
+            let near = match share {
+                Some(s) => (shown - s).abs() < 0.01,
+                // Within the scene's own few seconds of the song, or part way through a countdown.
+                None if n == "Song" => shown >= song - 0.02 && shown < 0.6,
+                None => shown > 0.1 && shown < 1.0,
+            };
+            n == name && near && (shown - target).abs() < 0.005
+        });
+        checks.push(check("ring-shows", ok, format!("{got:?} (source, drawn, followed), want {name} {share:?}")));
+    }
+    let Some((_, shown)) = ring.filter(|_| !glows) else { return };
+    // The ring's pixels (black under a dimmed colour).
+    let y = (body.y * scale).round() as i32 + (crate::edge::width(scale) * scale / 2.0).floor() as i32;
+    let at = |dx: f32| frame.at(((body.x + body.w / 2.0 + dx) * scale).floor() as i32, y);
+    let on_black = |c: Color| rgb8(Color::lerp(Color::black(1.0), Color { a: 1.0, ..c }, c.a));
+    let near = |p: [u8; 4], c: [u8; 3]| [p[2], p[1], p[0]].iter().zip(c).all(|(&a, b)| a.abs_diff(b) <= 10) && p[3] >= 250;
+    let (track, colour) = (rgb8(crate::edge::TRACK), on_black(shown.color));
+    let (right, left) = (at(6.0), at(-6.0));
+    let want_right = if shown.share >= 0.08 { colour } else { track };
+    let want_left = if shown.share >= 0.97 { colour } else { track };
+    // (Between those shares the end is near the sample: not judged.)
+    let ok = (shown.share > 0.0 && shown.share < 0.08 || near(right, want_right)) && (shown.share > 0.92 && shown.share < 0.97 || near(left, want_left));
+    checks.push(check("ring-pixels", ok, format!("row {y}: right {right:?} want {want_right:?}, left {left:?} want {want_left:?} (bgra), {:.3} round", shown.share)));
 }
 
 /// The media-lyric scene's premise: music plays and the song is inside a

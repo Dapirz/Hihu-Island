@@ -57,7 +57,15 @@ const SWITCH_H: f32 = 18.0;
 const KNOB_INSET: f32 = 2.0;
 
 // Glass: on Windows from a copy of the screen, on a Mac macOS's own glass.
-const THEMES: [(Theme, &str); 5] = [(Theme::Classic, "Classic"), (Theme::Smoke, "Smoke"), (Theme::Glass, "Glass"), (Theme::Pill, "Pill"), (Theme::Diorama, "Diorama")];
+const THEMES: [(Theme, &str); 7] = [
+    (Theme::Classic, "Classic"),
+    (Theme::Smoke, "Smoke"),
+    (Theme::Glass, "Glass"),
+    (Theme::Pill, "Pill"),
+    (Theme::Diorama, "Diorama"),
+    (Theme::EdgeLight, "Edge light"),
+    (Theme::Aurora, "Aurora"),
+];
 
 /// An idle look's name in the picker.
 fn idle_name(s: IdleStyle) -> &'static str {
@@ -130,9 +138,8 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     let look_sel = looks.iter().position(|s| *s == status::shown(st.settings.theme, st.settings.idle_style)).unwrap_or(0);
     // Side by side under their labels when both fit their columns, each
     // closed up only as far as it needs; else a row each. Whether they fit is
-    // asked of the five themes and of this theme's own looks: at the default
-    // width both do in every theme, and an island narrower than about 560
-    // gives each a row, where every name has its room.
+    // asked of all the themes' names and of this theme's own looks: seven
+    // names take a row of their own at the default width.
     let theme_pad = pad_to_fit(ui, &theme_names, col_w);
     let side_by_side = theme_pad >= SEG_PAD_MIN && pad_to_fit(ui, &look_names, col_w) >= SEG_PAD_MIN;
     let (theme_pick, look_pick) = if side_by_side {
@@ -365,12 +372,14 @@ mod tests {
             Theme::Glass => 2,
             Theme::Pill => 3,
             Theme::Diorama => 4,
+            Theme::EdgeLight => 5,
+            Theme::Aurora => 6,
         }
     }
 
     #[test]
     fn the_theme_picker_has_every_theme_by_its_name() {
-        assert_eq!(THEMES.map(|t| t.1), ["Classic", "Smoke", "Glass", "Pill", "Diorama"]);
+        assert_eq!(THEMES.map(|t| t.1), ["Classic", "Smoke", "Glass", "Pill", "Diorama", "Edge light", "Aurora"]);
         for (i, (theme, name)) in THEMES.iter().enumerate() {
             assert_eq!(place(*theme), i, "{name}");
         }
@@ -378,13 +387,15 @@ mod tests {
 
     #[test]
     fn the_idle_look_picker_names_each_themes_own_looks() {
-        for theme in [Theme::Classic, Theme::Smoke, Theme::Glass] {
+        for theme in [Theme::Classic, Theme::Smoke, Theme::Glass, Theme::Aurora] {
             assert_eq!(idle_names(theme), ["Clock", "Eyes", "Minimal", "Hidden"], "{theme:?}");
         }
         // Diorama rests as its picture, with the time or alone: no eyes.
         assert_eq!(idle_names(Theme::Diorama), ["Clock", "Minimal", "Hidden"]);
-        // The status bar is Pill's.
-        assert_eq!(idle_names(Theme::Pill), ["Clock", "Eyes", "Minimal", "Hidden", "Status"]);
+        // The status bar is Pill's, and Edge light's (Pill with a ring).
+        for theme in [Theme::Pill, Theme::EdgeLight] {
+            assert_eq!(idle_names(theme), ["Clock", "Eyes", "Minimal", "Hidden", "Status"], "{theme:?}");
+        }
         // A name for every look a theme offers, one choice each.
         for (theme, _) in THEMES {
             assert_eq!(idle_names(theme).len(), status::looks(theme).len(), "{theme:?}");

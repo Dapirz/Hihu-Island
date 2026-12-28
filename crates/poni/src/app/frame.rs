@@ -2,6 +2,7 @@
 
 use super::*;
 use super::music::tinted;
+use crate::{aurora, edge};
 
 /// How far under the closed island the Glass theme's screen copy reaches
 /// (DIPs): the glass bends and frosts a little of what's beside it.
@@ -112,6 +113,8 @@ impl App {
     /// for self-test captures, which run off the clock).
     pub(super) fn frame(&mut self, deferred: &mut Vec<Deferred>, tick: Option<FrameTick>) {
         if self.fullscreen_hidden {
+            // Coming back, Edge light's ring starts afresh.
+            self.ring.reset();
             // Nothing is drawn, but timers, chimes and commands keep working.
             // Glass stops copying the screen: nobody sees the island.
             let off = RECT::default();
@@ -298,6 +301,15 @@ impl App {
         self.sync_capture_setting();
         self.save_clipboard_if_changed();
         let tint_moving = self.step_tint(mode, dt);
+        // Edge light's ring: none on the Hidden look's band or make way's
+        // strip, and none to remember from while there is none.
+        let theme = self.st.settings.theme;
+        let ringed = theme == Theme::EdgeLight && !hidden_idle && edge::fits(body);
+        let ring_moving = ringed && self.ring.step(edge::target(&mode, &self.st), now, dt);
+        if !ringed {
+            self.ring.reset();
+        }
+        let ring = self.ring.shown();
         let mut glass_moving = false;
         let glass = if glass_theme && !hidden_idle {
             let small = !matches!(mode, Mode::Expanded(_));
@@ -332,13 +344,22 @@ impl App {
                     } else {
                         palette::ISLAND
                     };
-                    let island_color = if hidden_idle { island_color } else { tinted(island_color, self.tint) };
+                    // Aurora paints its own ground, the cover's shade in it.
+                    let aurora = theme == Theme::Aurora && !hidden_idle && !making_way_strip;
+                    let island_color = if hidden_idle || aurora { island_color } else { tinted(island_color, self.tint) };
                     let border = if hidden_idle { None } else { Some(canvas.look().border) };
                     if floating {
                         // Hidden floats nothing: its band takes the mouse.
                         if !hidden_idle {
+                            // Edge light's ring takes the hairline's place.
+                            let border = border.filter(|_| ring.is_none());
                             pill::shape::draw_body(&mut canvas, body, geom.r, island_color, border);
+                            if let Some(ring) = ring {
+                                edge::draw(&mut canvas, body, geom.r, ring);
+                            }
                         }
+                    } else if aurora {
+                        aurora::draw(&mut canvas, body, geom.r, SHOULDER, self.tint, border);
                     } else {
                         canvas.notch(body, geom.r, SHOULDER, island_color, border);
                     }
@@ -495,6 +516,7 @@ impl App {
             || renderer_changed
             || glass_moving
             || tint_moving
+            || ring_moving
             || !self.st.cmds.is_empty()
             || self.outgoing.is_some()
             || self.page_anim.is_some()
@@ -622,6 +644,11 @@ impl App {
         if let Some(t) = activities::next_wake(&self.mode, &self.st).filter(|_| watched) {
             consider(t);
         }
+        // Edge light's ring while nothing else draws the song (the bars
+        // stand on battery saver): a frame when its end has moved a pixel.
+        if let Some(t) = self.ring_wake().filter(|_| watched) {
+            consider(t);
+        }
         if let Mode::Expanded(p) = self.mode {
             // A page's own changes rest while nobody is at the PC (the Prayer
             // page's countdown ticks every second); the lock and display
@@ -643,6 +670,20 @@ impl App {
                 let _ = KillTimer(self.hwnd, TIMER_WAKE);
             },
         }
+    }
+
+    /// When Edge light's ring next moves by itself, if no frames are running
+    /// that would draw it anyway.
+    fn ring_wake(&self) -> Option<f64> {
+        if activities::is_live(&self.mode, &self.st) || self.ring.easing() {
+            return None;
+        }
+        let target = self.ring.target()?;
+        let scale = self.gfx.scale();
+        let body = self.island.body_rect_at(self.cx);
+        let w = edge::width(scale);
+        let (line, r) = edge::centreline(body, self.island.current().r, w);
+        edge::next_wake(&target, edge::perimeter(line, r) * scale, self.st.now)
     }
 
     pub(super) fn schedule_minute_timer(&mut self) {

@@ -14,7 +14,7 @@ use crate::ui::{wid, PillStyle, Ui, PILL_SMALL};
 use poni_core::datetime::{fmt_clock, fmt_countdown};
 use poni_core::geom::{clamp01, palette, Color, Point, Rect};
 use poni_core::pomodoro::Phase;
-use poni_core::settings::IdleStyle;
+use poni_core::settings::{IdleStyle, Theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
@@ -271,11 +271,21 @@ fn popup_geom(m: &Mode, st: &AppState, top: Geom) -> Geom {
     Geom::new(top.w.max(row.w + 2.0 * CARD_INSET), top.h + row.h + CARD_INSET, 24.0)
 }
 
+/// Where what runs draws, `h` tall, at the top of an island with a row under
+/// it. Edge light steps it in a little: a card's corners are rounder than the
+/// pill the content was laid out for, and its cover would touch the ring.
+fn stacked_top(st: &AppState, body: Rect, h: f32) -> Rect {
+    match st.settings.theme {
+        Theme::EdgeLight => Rect::new(body.x + 2.0, body.y + 1.0, body.w - 4.0, h),
+        _ => Rect::new(body.x, body.y, body.w, h),
+    }
+}
+
 /// What runs, then the pop-up's row under it on a grey like a
 /// notification's card, drawn as the theme draws the pop-up alone.
 fn draw_popup_stacked(ui: &mut Ui, st: &mut AppState, m: &Mode, top: (Mode, Geom), body: Rect) {
     let (rest, g) = top;
-    draw_mode(ui, st, &rest, Rect::new(body.x, body.y, body.w, g.h));
+    draw_mode(ui, st, &rest, stacked_top(st, body, g.h));
     let row_h = (body.h - g.h - CARD_INSET).max(0.0);
     let row = Rect::new(body.x + CARD_INSET, body.y + g.h, body.w - 2.0 * CARD_INSET, row_h);
     ui.c.fill_rrect(row, (row.h / 2.0).min(22.0), Color::rgba(0.12, 0.12, 0.12, 0.95));
@@ -315,9 +325,10 @@ fn prayer_countdown_at(st: &AppState) -> Option<i64> {
 }
 
 /// The glow: an orange edge round the island's sides and bottom that
-/// breathes, then fades out by [`GLOW_S`]. Floating (Pill, Diorama), it goes
-/// round the top too: the island doesn't hang from the edge there.
-fn draw_glow(ui: &mut Ui, st: &AppState, body: Rect, since: f64) {
+/// breathes, then fades out by [`GLOW_S`]. Floating (Pill, Diorama, Edge
+/// light), it goes round the top too: the island doesn't hang from the edge
+/// there. `r` is its corner radius at the body's edge.
+fn draw_glow(ui: &mut Ui, st: &AppState, body: Rect, r: f32, since: f64) {
     let t = (ui.now - since).max(0.0);
     if t >= GLOW_S {
         return;
@@ -325,7 +336,6 @@ fn draw_glow(ui: &mut Ui, st: &AppState, body: Rect, since: f64) {
     let breathe = 0.6 + 0.4 * (t * std::f64::consts::TAU * 0.9).cos() as f32;
     let fade = (((GLOW_S - t) / 0.8).min(1.0) as f32).max(0.0);
     let a = breathe * fade;
-    let r = (body.h / 2.0).min(24.0);
     let floating = crate::pill::on(st.settings.theme);
     ui.c.clip(body);
     // Soft outside in: wide and faint, then the bright edge.
@@ -451,16 +461,25 @@ fn prayer_w(st: &AppState) -> f32 {
     PRAYER_W + if long { PRAYER_LONG_EXTRA } else { 0.0 }
 }
 
+/// What's on top of the closed island in `m`: the activity alone, or the one
+/// a pop-up, a notification's card or a prayer countdown's row is under.
+pub fn top_activity(m: &Mode, st: &AppState) -> Option<Activity> {
+    let top = match m {
+        Mode::Activity(Activity::Prayer) => prayer_top(st).map_or(*m, |(t, _)| t),
+        Mode::Notice if notice_card(st) => card_top(st)?.0,
+        Mode::Notice | Mode::Hud(_) => popup_top(m, st)?.0,
+        _ => *m,
+    };
+    match top {
+        Mode::Activity(a) => Some(a),
+        _ => None,
+    }
+}
+
 /// The song shows on the closed island in `m`: alone, or above a pop-up,
 /// a notification's card or a prayer countdown's row.
 pub fn song_shows(m: &Mode, st: &AppState) -> bool {
-    let song = |m: &Mode| matches!(m, Mode::Activity(Activity::Media | Activity::MediaTimer));
-    match m {
-        Mode::Activity(Activity::Prayer) => prayer_top(st).is_some_and(|(t, _)| song(&t)),
-        Mode::Notice if notice_card(st) => card_top(st).is_some_and(|(t, _)| song(&t)),
-        Mode::Notice | Mode::Hud(_) => popup_top(m, st).is_some_and(|(t, _)| song(&t)),
-        _ => song(m),
-    }
+    matches!(top_activity(m, st), Some(Activity::Media | Activity::MediaTimer))
 }
 
 /// The Hidden idle look's island, which a stepped-aside island takes too: a
@@ -585,17 +604,45 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
     let room = dot_room(m, st);
     if room == 0.0 {
         draw_mode(ui, st, m, body);
-        return;
-    }
-    draw_mode(ui, st, m, Rect::new(body.x, body.y, body.w - room, body.h));
-    let cy = body.y + body.h.min(32.0) / 2.0;
-    let mut x = body.right() - DOT_END - DOT_D;
-    for (on, col) in [(st.camera_in_use, CAMERA_DOT), (st.mic_in_use, MIC_DOT)] {
-        if on {
-            ui.c.fill_rrect(Rect::new(x, cy - DOT_D / 2.0, DOT_D, DOT_D), DOT_D / 2.0, col);
-            x -= DOT_D + DOT_GAP;
+    } else {
+        draw_mode(ui, st, m, Rect::new(body.x, body.y, body.w - room, body.h));
+        let cy = body.y + body.h.min(32.0) / 2.0;
+        let mut x = body.right() - DOT_END - DOT_D;
+        for (on, col) in [(st.camera_in_use, CAMERA_DOT), (st.mic_in_use, MIC_DOT)] {
+            if on {
+                ui.c.fill_rrect(Rect::new(x, cy - DOT_D / 2.0, DOT_D, DOT_D), DOT_D / 2.0, col);
+                x -= DOT_D + DOT_GAP;
+            }
         }
     }
+    // Edge light's ring runs round the whole island, so its glow does too,
+    // on the same corners (not short of the privacy dots or the ping's
+    // graph): drawn once, here.
+    if st.settings.theme == Theme::EdgeLight {
+        let since = glow_since(m, st).or_else(|| popup_top(m, st).and_then(|(rest, _)| glow_since(&rest, st)));
+        if let Some(since) = since {
+            let g = geom(m, st);
+            // A capsule stays one while it morphs or lifts under the pointer.
+            let r = if g.r >= g.h / 2.0 - 1.0 { body.h / 2.0 } else { g.r / collapsed_scale(m, st) };
+            // `draw_glow` sets its bright line a DIP in: a DIP out, it lands
+            // on the ring itself instead of doubling the edge inside it.
+            draw_glow(ui, st, body.inset(-1.0, -1.0), r, since);
+        }
+    }
+}
+
+/// The corners [`draw_glow`] takes round `body` in the other themes.
+fn glow_radius(body: Rect) -> f32 {
+    (body.h / 2.0).min(24.0)
+}
+
+/// The glow round the content `m` draws, in every theme but Edge light
+/// (which glows round the whole island, in [`draw`]).
+fn content_glow(m: &Mode, st: &AppState) -> Option<f64> {
+    if st.settings.theme == Theme::EdgeLight {
+        return None;
+    }
+    glow_since(m, st)
 }
 
 fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
@@ -609,14 +656,14 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
     }
     if let Some(top) = popup_top(m, st) {
         draw_popup_stacked(ui, st, m, top, body);
-        if let Some(since) = glow_since(m, st) {
-            draw_glow(ui, st, body, since);
+        if let Some(since) = content_glow(m, st) {
+            draw_glow(ui, st, body, glow_radius(body), since);
         }
         return;
     }
     if crate::pill::draw(ui, st, m, body) {
-        if let Some(since) = glow_since(m, st) {
-            draw_glow(ui, st, body, since);
+        if let Some(since) = content_glow(m, st) {
+            draw_glow(ui, st, body, glow_radius(body), since);
         }
         return;
     }
@@ -628,8 +675,8 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
         Mode::Notice => draw_notice(ui, st, body),
         Mode::Expanded(_) | Mode::Aside => {}
     }
-    if let Some(since) = glow_since(m, st) {
-        draw_glow(ui, st, body, since);
+    if let Some(since) = content_glow(m, st) {
+        draw_glow(ui, st, body, glow_radius(body), since);
     }
 }
 
@@ -844,7 +891,7 @@ pub(crate) fn art_or_icon(ui: &mut Ui, st: &AppState, r: Rect, playing: bool) {
     });
 }
 
-fn phase_color(p: Phase) -> Color {
+pub(crate) fn phase_color(p: Phase) -> Color {
     match p {
         Phase::Focus => palette::ORANGE,
         Phase::ShortBreak | Phase::LongBreak => palette::GREEN,
@@ -1069,6 +1116,17 @@ fn draw_hud(ui: &mut Ui, st: &mut AppState, body: Rect) {
     }
 }
 
+/// One frame of a level bar gliding from `cur` to `target`: where it is now,
+/// and whether it is still on its way. Edge light's ring follows the same
+/// glide (`edge::target`).
+pub(crate) fn level_glide(cur: f32, target: f32) -> (f32, bool) {
+    if (cur - target).abs() > 0.002 {
+        (cur + (target - cur) * 0.32, true)
+    } else {
+        (target, false)
+    }
+}
+
 /// A level pop-up's row, as Poni lays it out: the glyph and its name on the
 /// left (dim), a short bar on the right that glides to the new level, and
 /// the value at the end.
@@ -1082,13 +1140,10 @@ fn level_row(ui: &mut Ui, st: &mut AppState, body: Rect, icon: Icon, name: &str,
     let name_x = body.x + HUD_PAD + 28.0;
     ui.c.text(name, Rect::new(name_x, body.y, (bar.x - 12.0 - name_x).max(0.0), body.h), &TextStyle::body().weight(Weight::Medium).color(palette::TEXT_DIM));
     // The bar glides to new levels; the number is exact at once.
-    let cur = st.ui.hud_level;
-    let shown = if (cur - target).abs() > 0.002 {
+    let (shown, gliding) = level_glide(st.ui.hud_level, target);
+    if gliding {
         ui.request_anim();
-        cur + (target - cur) * 0.32
-    } else {
-        target
-    };
+    }
     st.ui.hud_level = shown;
     ui.c.fill_rrect(bar, 3.0, palette::TRACK);
     if shown > 0.0 {
@@ -1200,7 +1255,7 @@ pub fn prayer_stacked(st: &AppState) -> bool {
 /// and OK on a card like a notification's.
 fn draw_prayer_stacked(ui: &mut Ui, st: &mut AppState, body: Rect) {
     let Some((top, g)) = prayer_top(st) else { return };
-    draw_mode(ui, st, &top, Rect::new(body.x, body.y, body.w, g.h));
+    draw_mode(ui, st, &top, stacked_top(st, body, g.h));
     let row = Rect::new(body.x + CARD_INSET, body.y + g.h, body.w - 2.0 * CARD_INSET, PRAYER_ROW_H);
     ui.c.fill_rrect(row, row.h / 2.0, Color::rgba(0.12, 0.12, 0.12, 0.95));
     // The Pill and Diorama themes: their own prayer pill as the row.
@@ -1231,7 +1286,7 @@ fn draw_card_notice(ui: &mut Ui, st: &mut AppState, n: &Notice, body: Rect) {
     let top = card_top(st);
     let top_h = top.map_or(CARD_INSET, |(_, g)| g.h);
     if let Some((rest, _)) = top {
-        draw_mode(ui, st, &rest, Rect::new(body.x, body.y, body.w, top_h));
+        draw_mode(ui, st, &rest, stacked_top(st, body, top_h));
     }
     let card = Rect::new(body.x + CARD_INSET, body.y + top_h, body.w - 2.0 * CARD_INSET, CARD_H);
     // Nearly opaque, whatever the island's own black (Smoke's lets the
@@ -1552,7 +1607,7 @@ mod tests {
         let mut st = playing(Some("[00:10.00]紙の舟よ\n[00:14.00]Paper boats\n"));
         assert_eq!(geom(&media, &st).h, 32.0, "no readings: one row");
         st.lyrics.ruby = vec![vec![Ruby { text: "紙の舟よ".into(), roman: "kami no fune yo".into() }], Vec::new()];
-        for theme in [Theme::Classic, Theme::Glass, Theme::Pill, Theme::Diorama] {
+        for theme in [Theme::Classic, Theme::Glass, Theme::Pill, Theme::Diorama, Theme::EdgeLight, Theme::Aurora] {
             st.settings.theme = theme;
             assert_eq!(geom(&media, &st).h, crate::pill::media::H_READS, "{theme:?}: the line over its reading");
         }

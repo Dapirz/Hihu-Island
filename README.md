@@ -10,7 +10,7 @@ It is not Oyenza Studio and is not made by its authors. It doesn't use Oyenza's 
 
 ## Features
 
-- **The island.** Opens when you hover or when you click (your choice), stays click-through around it, and shows a clock, eyes or nothing at rest. Hides or stays on top over full-screen apps. Themes: Classic, Smoke, Glass, Pill and Diorama. Put the tabs in your own order in Settings.
+- **The island.** Opens when you hover or when you click (your choice), stays click-through around it, and shows a clock, eyes or nothing at rest. Hides or stays on top over full-screen apps. Themes: Classic, Smoke, Glass, Pill, Diorama, Edge light and Aurora. Put the tabs in your own order in Settings.
 - **Pop-ups** for volume, brightness, battery, Bluetooth, Caps/Num/Scroll Lock, the keyboard's language, the microphone and the camera. The volume keys are taken over and Windows' own volume and brightness bar is kept away, so they show once, on the island, even over full-screen apps.
 - **Music.** Any player Windows' media controls know (SMTC), in one row or two (the time over the line being sung), synced lyrics from [LRCLIB](https://lrclib.net) and Latin readings under lyrics in other scripts. The island grows with a long line and shrinks with a short one.
 - **Today.** A month's calendar with Indonesia's national holidays and the countdown to the next ones, your own events (once or repeating) and tasks due on a day, with reminders on the island.

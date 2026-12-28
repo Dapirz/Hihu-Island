@@ -140,8 +140,11 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, body: Rect) -> bool {
     let cy = body.center().y;
     let accent = st.media_accent();
 
-    // The glow lies under everything else.
-    glow(ui, body, accent, level);
+    // The glow lies under everything else. Edge light has none: its ring runs
+    // round the edge where the glow would lie, over a black ground.
+    if st.settings.theme != poni_core::settings::Theme::EdgeLight {
+        glow(ui, body, accent, level);
+    }
     let art = Rect::new(body.x + ART_INSET, cy - ART / 2.0, ART, ART);
     draw_art(ui, st, art, lerp(PAUSED_ART, 1.0, level));
     // The bars keep moving while they sink at a pause; on battery saver they stand.

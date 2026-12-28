@@ -426,6 +426,8 @@ pub struct App {
     /// lyrics > Cover's colour): the colour, and how much of it shows now
     /// (0..=1), easing in and out over [`TINT_S`].
     tint: (Color, f32),
+    /// Edge light's ring between frames: what it shows, and a jump easing.
+    ring: crate::edge::Ring,
     /// Animation time of the last frame (the vblank it was shown on).
     last_frame_t: f64,
     /// The window: a fixed-size surface the island is drawn in, centred on
@@ -699,6 +701,7 @@ impl App {
             adzan: Default::default(),
             glass_moving: false,
             tint: (Color::black(1.0), 0.0),
+            ring: Default::default(),
             last_frame_t: 0.0,
             surface: Surface::default(),
             cx: 0.0,

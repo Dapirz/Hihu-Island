@@ -18,6 +18,8 @@ mod activities;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod aurora;
+#[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
 mod clock;
@@ -25,6 +27,8 @@ mod clock;
 mod commands;
 #[cfg(windows)]
 mod dragdrop;
+#[cfg(windows)]
+mod edge;
 #[cfg(windows)]
 mod events;
 #[cfg(windows)]

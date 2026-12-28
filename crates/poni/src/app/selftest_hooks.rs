@@ -140,7 +140,21 @@ impl App {
     /// is on the GPU, and the look content was painted in.
     /// The island's fill for `ground` with the cover's shade as it is now.
     pub fn selftest_ground(&self, ground: Color) -> Color {
+        // Aurora's shade is its gradient's, under a black top.
+        if self.st.settings.theme == poni_core::settings::Theme::Aurora {
+            return ground;
+        }
         tinted(ground, self.tint)
+    }
+
+    /// The cover's colour and how much of it shows ([`App::tint`]).
+    pub fn selftest_cover(&self) -> (Color, f32) {
+        self.tint
+    }
+
+    /// Edge light: what the ring followed on the last frame, and what it drew.
+    pub fn selftest_ring(&self) -> Option<(crate::edge::Target, crate::edge::Shown)> {
+        self.ring.target().zip(self.ring.shown())
     }
 
     /// How much of the cover's shade shows now (0..=1).

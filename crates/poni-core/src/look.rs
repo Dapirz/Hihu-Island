@@ -271,7 +271,12 @@ pub fn of(theme: Theme) -> &'static Look {
         Theme::Classic => &CLASSIC,
         Theme::Smoke => &SMOKE,
         Theme::Glass => &GLASS_DARK,
-        Theme::Pill => &PILL,
+        // Edge light is Pill's black and white: the app draws its ring where
+        // Pill's hairline goes.
+        Theme::Pill | Theme::EdgeLight => &PILL,
+        // Aurora is Classic's black and white: only the ground is painted its
+        // own way (the app's gradient).
+        Theme::Aurora => &CLASSIC,
         Theme::Diorama => &DIORAMA_DAY,
     }
 }
@@ -354,6 +359,9 @@ mod tests {
             assert_eq!(PILL.paint_text(c), c);
         }
         assert_eq!(PILL.material, Material::Solid);
+        // Edge light floats as Pill does; Aurora hangs as Classic does.
+        assert_eq!(*of(Theme::EdgeLight), PILL);
+        assert_eq!(*of(Theme::Aurora), CLASSIC);
         // Only Diorama's island is set in a frame.
         for look in [&CLASSIC, &GLASS_DARK, &GLASS_LIGHT, &PILL] {
             assert_eq!(look.frame, None);

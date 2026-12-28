@@ -22,12 +22,14 @@ pub(super) fn tinted(ground: Color, tint: (Color, f32)) -> Color {
 
 impl App {
     /// Ease the cover's shade toward what `mode` shows: the song's cover
-    /// colour while the song is on the closed island (Classic, Smoke and
-    /// Pill: Glass is the screen behind, Diorama its picture). True while it
+    /// colour while the song is on the closed island (Classic, Smoke, Pill
+    /// and Aurora, which fades into it: Glass is the screen behind, Diorama
+    /// its picture, and Edge light keeps its ground black). True while it
     /// still moves, for one more frame.
     pub(super) fn step_tint(&mut self, mode: Mode, dt: f32) -> bool {
         let theme = self.st.settings.theme;
-        let fits = self.st.settings.cover_tint && !matches!(theme, poni_core::settings::Theme::Glass | poni_core::settings::Theme::Diorama);
+        use poni_core::settings::Theme;
+        let fits = self.st.settings.cover_tint && !matches!(theme, Theme::Glass | Theme::Diorama | Theme::EdgeLight);
         let want = self.st.media.as_ref().and_then(|m| m.art_color).filter(|_| fits && activities::song_shows(&mode, &self.st));
         let (mut c, mut k) = self.tint;
         let step = dt / TINT_S;

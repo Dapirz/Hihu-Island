@@ -785,6 +785,13 @@ pub struct Gfx {
     /// Gradient brushes for [`Canvas::rrect_shadow`], by stops and colour
     /// (made on `main`, so they start over with it).
     shadows: HashMap<u64, (ID2D1RadialGradientBrush, ID2D1LinearGradientBrush)>,
+    /// Edge light's ring ([`Canvas::edge_ring`]): the track and the arc last
+    /// built, each with what it was built from. Path geometry belongs to the
+    /// factory, so both outlive a change of renderer.
+    ring_paths: [Option<([u32; 6], ID2D1PathGeometry)>; 2],
+    /// Aurora's gradient ([`Canvas::fill_path_kept`]) with the stops it was
+    /// made from. It is made on `main`, so it starts over with it.
+    kept_gradient: Option<([u32; 12], ID2D1LinearGradientBrush)>,
     frame_no: u64,
     /// Pixels the software present copies this frame.
     dirty: RECT,
@@ -953,6 +960,8 @@ impl Gfx {
                 layers: Vec::new(),
                 layers_used: 0,
                 shadows: HashMap::new(),
+                ring_paths: [None, None],
+                kept_gradient: None,
                 frame_no: 0,
                 dirty: RECT::default(),
                 gpu_hist: [RECT::default(); SWAP_BUFFERS as usize],
@@ -1087,6 +1096,7 @@ impl Gfx {
         self.bitmaps.clear();
         self.layers.clear();
         self.shadows.clear();
+        self.kept_gradient = None;
         Ok(())
     }
 
@@ -1920,6 +1930,63 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// [`Canvas::fill_path_stops`] for a gradient drawn every frame: the
+    /// brush is kept while its three stops stay the same, and only moved.
+    pub fn fill_path_kept(&mut self, segs: &[Seg], y0: f32, y1: f32, stops: &[(f32, Color); 3]) {
+        let Ok(geo) = self.g.path_geometry(segs, true) else { return };
+        let painted = stops.map(|(position, c)| (position, self.g.look.paint(c)));
+        let mut key = [0u32; 12];
+        for (k, (position, c)) in key.chunks_exact_mut(4).zip(painted) {
+            // Positions to 1/4096 and channels to 8 bits: nothing finer shows.
+            k.copy_from_slice(&[(position * 4096.0).round() as u32, (c.r * 255.0).round() as u32, (c.g * 255.0).round() as u32, (c.b * 255.0).round() as u32]);
+        }
+        if !matches!(&self.g.kept_gradient, Some((k, _)) if *k == key) {
+            let stops: Vec<D2D1_GRADIENT_STOP> = painted.iter().map(|&(position, c)| D2D1_GRADIENT_STOP { position, color: d2d_color(c) }).collect();
+            let made = unsafe {
+                self.g.main.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).and_then(|coll| {
+                    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(0.0, y0), endPoint: pt(0.0, y1) };
+                    self.g.main.CreateLinearGradientBrush(&props, None, &coll)
+                })
+            };
+            let Ok(brush) = made else { return };
+            self.g.kept_gradient = Some((key, brush));
+        }
+        let Some((_, brush)) = &self.g.kept_gradient else { return };
+        unsafe {
+            brush.SetStartPoint(pt(0.0, y0));
+            brush.SetEndPoint(pt(0.0, y1));
+            brush.SetOpacity(self.alpha);
+            self.g.rt.FillGeometry(&geo, brush, None);
+        }
+    }
+
+    /// Edge light's ring along the rounded rectangle `line`: the `track` all
+    /// the way round, and over it `color` from the top centre clockwise as
+    /// far as `share` of its length (to about half a pixel), with flat ends.
+    /// The two outlines are kept until they change.
+    pub fn edge_ring(&mut self, line: Rect, radius: f32, width: f32, share: f32, track: Color, color: Color) {
+        let steps = (crate::edge::perimeter(line, radius) * self.scale() * 2.0).round().max(1.0);
+        let part = (share.clamp(0.0, 1.0) * steps).round();
+        for (slot, (part, c)) in [(steps, track), (part, color)].into_iter().enumerate() {
+            if part <= 0.0 || c.a <= 0.0 {
+                continue;
+            }
+            let key = [line.x.to_bits(), line.y.to_bits(), line.w.to_bits(), line.h.to_bits(), radius.to_bits(), part as u32];
+            if !matches!(&self.g.ring_paths[slot], Some((k, _)) if *k == key) {
+                let segs = crate::edge::segments(line, radius, part / steps);
+                let Ok(geo) = self.g.path_geometry(&segs, false) else { continue };
+                self.g.ring_paths[slot] = Some((key, geo));
+            }
+            let c = self.g.look.paint(c);
+            let Some((_, geo)) = &self.g.ring_paths[slot] else { continue };
+            unsafe {
+                self.g.brush.SetColor(&d2d_color(c.mul_alpha(self.alpha)));
+                // The default stroke: flat ends.
+                self.g.rt.DrawGeometry(geo, &self.g.brush, width, None);
+            }
+        }
+    }
+
     /// A soft shadow round the rounded rectangle `r` (corner `radius`): `c`
     /// at the opacity `ramp` gives by distance from the edge (DIPs, negative
     /// inside, in order), from its first stop inside the edge to its last
@@ -1964,22 +2031,26 @@ impl<'a> Canvas<'a> {
     pub fn notch(&mut self, body: Rect, radius: f32, shoulder: f32, fill: Color, border: Option<Color>) {
         self.path(&notch_segments(body, radius, shoulder), Some(fill), None);
         if let Some(b) = border {
-            // Stroke only the sides and bottom: stroking the closing top segment
-            // or the shoulders leaves a grey seam against the screen edge.
-            let s = shoulder.max(0.0);
-            let r = radius.min(body.h).min(body.w / 2.0).max(0.0);
-            let (x0, x1, y1) = (body.x, body.right(), body.bottom());
-            let top = s.min(body.h);
-            let segs = [
-                Seg::MoveTo(x0, top),
-                Seg::LineTo(x0, (y1 - r).max(top)),
-                Seg::ArcTo(r, r, 0.0, false, false, x0 + r, y1),
-                Seg::LineTo(x1 - r, y1),
-                Seg::ArcTo(r, r, 0.0, false, false, x1, (y1 - r).max(top)),
-                Seg::LineTo(x1, top),
-            ];
-            self.path(&segs, None, Some((b, 1.0)));
+            self.notch_border(body, radius, shoulder, b);
         }
+    }
+
+    /// The notch's border: its sides and bottom only, as stroking the closing
+    /// top segment or the shoulders leaves a grey seam against the screen edge.
+    pub fn notch_border(&mut self, body: Rect, radius: f32, shoulder: f32, color: Color) {
+        let s = shoulder.max(0.0);
+        let r = radius.min(body.h).min(body.w / 2.0).max(0.0);
+        let (x0, x1, y1) = (body.x, body.right(), body.bottom());
+        let top = s.min(body.h);
+        let segs = [
+            Seg::MoveTo(x0, top),
+            Seg::LineTo(x0, (y1 - r).max(top)),
+            Seg::ArcTo(r, r, 0.0, false, false, x0 + r, y1),
+            Seg::LineTo(x1 - r, y1),
+            Seg::ArcTo(r, r, 0.0, false, false, x1, (y1 - r).max(top)),
+            Seg::LineTo(x1, top),
+        ];
+        self.path(&segs, None, Some((color, 1.0)));
     }
 
     /// The island body in the Glass theme: the liquid glass drawn before the

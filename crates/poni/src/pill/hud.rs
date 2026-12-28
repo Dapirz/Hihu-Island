@@ -5,7 +5,7 @@
 //! on the right, clear of the round ends. What they show and how the level
 //! bar glides are Classic's (`activities::draw_hud`); the layout is the Pill's.
 
-use crate::activities::HudTag;
+use crate::activities::{level_glide, HudTag};
 use crate::gfx::{TextStyle, Weight};
 use crate::icons::Icon;
 use crate::island::Geom;
@@ -116,13 +116,10 @@ fn volume(ui: &mut Ui, st: &mut AppState, body: Rect, level: f32, muted: bool) {
     let (x0, x1) = (body.x + TRACK_X, right - slot - VALUE_GAP);
     // The bar glides to new levels; the number is exact immediately (Classic's glide).
     let target = if muted { 0.0 } else { level };
-    let cur = st.ui.hud_level;
-    let shown = if (cur - target).abs() > 0.002 {
+    let (shown, gliding) = level_glide(st.ui.hud_level, target);
+    if gliding {
         ui.request_anim();
-        cur + (target - cur) * 0.32
-    } else {
-        target
-    };
+    }
     st.ui.hud_level = shown;
     // While the pill is still growing there may be no room for it yet.
     if x1 - x0 >= TRACK_H {

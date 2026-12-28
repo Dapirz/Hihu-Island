@@ -45,6 +45,12 @@ pub enum Theme {
     /// that rolls from the house to the tree when night falls
     /// (`crates/studio-diorama`). Everything else is Pill's.
     Diorama,
+    /// Edge light: the Pill island with a thin ring round its edge that shows
+    /// how far the song (or the timer, the volume, a countdown) has got.
+    EdgeLight,
+    /// Aurora: Classic's island, black at the top and fading into a deep
+    /// shade of the song's cover at the bottom.
+    Aurora,
 }
 
 /// The keys that lock the island (Settings > Island). All hold Ctrl and Alt.
@@ -811,6 +817,10 @@ mod tests {
         assert_eq!(s.theme, Theme::Pill);
         let s: Settings = serde_json::from_str(r#"{"theme":"diorama"}"#).unwrap();
         assert_eq!(s.theme, Theme::Diorama);
+        let s: Settings = serde_json::from_str(r#"{"theme":"edge_light"}"#).unwrap();
+        assert_eq!(s.theme, Theme::EdgeLight);
+        let s: Settings = serde_json::from_str(r#"{"theme":"aurora"}"#).unwrap();
+        assert_eq!(s.theme, Theme::Aurora);
     }
 
     #[test]
@@ -823,8 +833,10 @@ mod tests {
             Theme::Glass => "glass",
             Theme::Pill => "pill",
             Theme::Diorama => "diorama",
+            Theme::EdgeLight => "edge_light",
+            Theme::Aurora => "aurora",
         };
-        for theme in [Theme::Classic, Theme::Smoke, Theme::Glass, Theme::Pill, Theme::Diorama] {
+        for theme in [Theme::Classic, Theme::Smoke, Theme::Glass, Theme::Pill, Theme::Diorama, Theme::EdgeLight, Theme::Aurora] {
             let s = Settings { theme, ..Settings::default() };
             let j = serde_json::to_string(&s).unwrap();
             assert!(j.contains(&format!(r#""theme":"{}""#, name(theme))), "{theme:?}: {j}");
