@@ -35,6 +35,7 @@ pub mod shelf;
 pub mod snip;
 pub mod spot;
 pub mod spring;
+pub mod stopwatch;
 pub mod store;
 pub mod svgpath;
 pub mod timeline;

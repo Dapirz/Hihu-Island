@@ -273,6 +273,7 @@ pub fn next_wake(page: PageKind, st: &AppState) -> Option<f64> {
         PageKind::Tasks => tasks::next_wake(st),
         PageKind::Shelf => shelf::next_wake(st),
         PageKind::Clipboard => clipboard::next_wake(st),
+        PageKind::Focus => focus::next_wake(st),
         PageKind::Screentime => screentime::next_wake(st),
         PageKind::Script => script::next_wake(st),
         PageKind::Prayer => prayer::next_wake(st),

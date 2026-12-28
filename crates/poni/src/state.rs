@@ -12,6 +12,7 @@ use poni_core::datetime::LocalDateTime;
 use poni_core::geom::{palette, Color};
 use poni_core::lrc::Lyrics;
 use poni_core::pomodoro::Pomodoro;
+use poni_core::stopwatch::Stopwatch;
 use poni_core::prayer::{Place, PlaceList, PrayerMoment, Site, World};
 use poni_core::romanize::Ruby;
 use poni_core::settings::Settings;
@@ -383,6 +384,9 @@ pub struct PageUiState {
     /// mono time) for its "Copied" flash.
     pub clip_scroll: f32,
     pub clip_flash: Option<(usize, f64)>,
+    /// The Focus page's view while it's on show (None: not decided, it opens
+    /// on `pages::focus::view`'s own).
+    pub focus_view: Option<crate::pages::focus::View>,
 }
 
 /// Where finding the PC's place stands.
@@ -513,6 +517,7 @@ pub struct AppState {
     pub media: Option<MediaSession>,
     pub lyrics: LyricsState,
     pub pomodoro: Pomodoro,
+    pub stopwatch: Stopwatch,
     pub volume: VolumeState,
     /// Windows' id of the default audio output ("": none, or not known).
     pub output_id: String,
@@ -625,6 +630,7 @@ impl AppState {
             media: None,
             lyrics: LyricsState::default(),
             pomodoro,
+            stopwatch: Stopwatch::default(),
             volume: VolumeState::default(),
             output_id: String::new(),
             power: PowerState::default(),

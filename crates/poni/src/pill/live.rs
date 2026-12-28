@@ -1,5 +1,5 @@
-//! The other live activities, collapsed: the focus timer, music with the
-//! timer and the minutes before a prayer. Each is a
+//! The other live activities, collapsed: the focus timer or the stopwatch,
+//! music with either and the minutes before a prayer. Each is a
 //! 32-DIP capsule sized to what it shows (spec 6.1 and 6.8).
 //!
 //! The Pill way: content keeps clear of the round ends (16 DIPs for text, 12
@@ -12,13 +12,13 @@
 //! Nothing here moves by itself: the countdowns repaint on the app's
 //! existing one-shot wakes (the timer's second, the minute).
 
-use crate::activities::{draw_prayer_ok, prayer_countdown, Activity, PRAYER_OK_ROOM};
+use crate::activities::{draw_prayer_ok, prayer_countdown, stopwatch_shows, Activity, PRAYER_OK_ROOM};
 use crate::gfx::{TextStyle, Weight};
 use crate::icons::Icon;
 use crate::island::Geom;
 use crate::state::AppState;
 use crate::ui::Ui;
-use poni_core::datetime::fmt_countdown;
+use poni_core::datetime::{fmt_countdown, fmt_duration};
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::pomodoro::Phase;
 use poni_core::svgpath::Seg;
@@ -46,6 +46,11 @@ const DIGITS_RIGHT: f32 = 14.0;
 /// timer starting during a song keeps the pill's size and only the right
 /// end changes; the ring sits just before its countdown.
 const MEDIA_TIMER_W: f32 = 120.0;
+/// Music's pill is this wide for a time of ten hours or more.
+const MEDIA_TIMER_LONG_W: f32 = 128.0;
+/// The stopwatch: its glyph, "Stopwatch" and the time; wider with hours.
+const WATCH_W: f32 = 164.0;
+const WATCH_LONG_W: f32 = 180.0;
 const ART: f32 = 20.0;
 const ART_R: f32 = 6.0;
 const MARK_GAP: f32 = 7.0;
@@ -62,8 +67,11 @@ fn capsule(w: f32) -> Geom {
 pub fn geom(a: Activity, st: &AppState) -> Option<Geom> {
     let w = match a {
         Activity::Media => return None,
+        Activity::Timer if stopwatch_shows(st) && time(st).len() > 5 => WATCH_LONG_W,
+        Activity::Timer if stopwatch_shows(st) => WATCH_W,
         Activity::Timer if long_countdown(st) => TIMER_LONG_W,
         Activity::Timer => TIMER_W,
+        Activity::MediaTimer if time(st).len() > 7 => MEDIA_TIMER_LONG_W,
         Activity::MediaTimer => MEDIA_TIMER_W,
         Activity::Prayer => prayer_w(st),
     };
@@ -145,7 +153,38 @@ fn timer_mark(ui: &mut Ui, c: Point, progress: f32, col: Color, paused: bool) {
     }
 }
 
+/// The time the pill shows: the countdown's, or the stopwatch's.
+fn time(st: &AppState) -> String {
+    if stopwatch_shows(st) {
+        fmt_duration(st.stopwatch.elapsed(st.now))
+    } else {
+        fmt_countdown(st.pomodoro.remaining(st.now))
+    }
+}
+
+/// The stopwatch's mark, centred on `c`: its glyph, or a pause's.
+fn watch_mark(ui: &mut Ui, c: Point, paused: bool) {
+    if paused {
+        timer_mark(ui, c, 0.0, palette::BLUE, true);
+    } else {
+        ui.c.icon(Icon::Timer, Rect::from_center(c, RING_D + 2.0, RING_D + 2.0), palette::BLUE);
+    }
+}
+
+fn draw_stopwatch(ui: &mut Ui, st: &AppState, body: Rect) {
+    let paused = !st.stopwatch.is_running();
+    watch_mark(ui, Point::new(body.x + GLYPH_INSET + RING_D / 2.0, body.center().y), paused);
+    let x = body.x + GLYPH_INSET + RING_D + 8.0;
+    ui.c.text("Stopwatch", Rect::new(x, body.y, 80.0, body.h), &TextStyle::body().weight(Weight::Semibold).color(palette::TEXT_DIM));
+    let right = body.right() - DIGITS_RIGHT;
+    ui.c.text(&time(st), Rect::new(right - 80.0, body.y, 80.0, body.h), &digits(paused).right());
+}
+
 fn draw_timer(ui: &mut Ui, st: &AppState, body: Rect) {
+    if stopwatch_shows(st) {
+        draw_stopwatch(ui, st, body);
+        return;
+    }
     let p = &st.pomodoro;
     let paused = !p.is_running();
     let c = Point::new(body.x + GLYPH_INSET + RING_D / 2.0, body.center().y);
@@ -172,9 +211,10 @@ fn draw_media_timer(ui: &mut Ui, st: &AppState, body: Rect) {
     let cy = body.center().y;
     let playing = st.media.as_ref().is_some_and(|m| m.is_playing());
     art(ui, st, Rect::new(body.x + ART_INSET, cy - ART / 2.0, ART, ART), playing);
+    let watch = stopwatch_shows(st);
     let p = &st.pomodoro;
-    let paused = !p.is_running();
-    let text = fmt_countdown(p.remaining(st.now));
+    let paused = if watch { !st.stopwatch.is_running() } else { !p.is_running() };
+    let text = time(st);
     let ts = digits(paused);
     // Tabular digits: the same width for every value of the same length,
     // so the ring stays put as the seconds go.
@@ -182,7 +222,11 @@ fn draw_media_timer(ui: &mut Ui, st: &AppState, body: Rect) {
     let right = body.right() - DIGITS_RIGHT;
     ui.c.text(&text, Rect::new(right - 80.0, body.y, 80.0, body.h), &ts.right());
     let c = Point::new(right - tw - MARK_GAP - RING_D / 2.0, cy);
-    timer_mark(ui, c, p.progress(st.now), phase_color(p.phase), paused);
+    if watch {
+        watch_mark(ui, c, paused);
+    } else {
+        timer_mark(ui, c, p.progress(st.now), phase_color(p.phase), paused);
+    }
 }
 
 // ------------------------------------------------------------------- prayer
@@ -280,14 +324,32 @@ mod tests {
     }
 
     #[test]
-    fn the_timer_widens_only_for_a_third_minute_digit() {
+    fn the_timer_widens_for_hours() {
         let mut st = state();
-        st.pomodoro.run = RunState::Running { ends_at: st.now + 99.0 * 60.0 + 59.0 };
-        assert_eq!(geom(Activity::Timer, &st).unwrap().w, TIMER_W, "99:59");
-        st.pomodoro.run = RunState::Running { ends_at: st.now + 100.0 * 60.0 };
-        assert_eq!(geom(Activity::Timer, &st).unwrap().w, TIMER_LONG_W, "100:00");
+        st.pomodoro.run = RunState::Running { ends_at: st.now + 59.0 * 60.0 + 59.0 };
+        assert_eq!(geom(Activity::Timer, &st).unwrap().w, TIMER_W, "59:59");
+        st.pomodoro.run = RunState::Running { ends_at: st.now + 60.0 * 60.0 };
+        assert_eq!(geom(Activity::Timer, &st).unwrap().w, TIMER_LONG_W, "1:00:00");
         // Music with the timer keeps the music pill's width either way.
         assert_eq!(geom(Activity::MediaTimer, &st).unwrap().w, MEDIA_TIMER_W);
+    }
+
+    /// Both at once: the countdown shows; without it, the stopwatch.
+    #[test]
+    fn a_countdown_takes_the_island_from_the_stopwatch() {
+        use crate::activities::current_activity;
+        let mut st = state();
+        st.stopwatch.start(st.now, st.local);
+        assert_eq!(current_activity(&st), Some(Activity::Timer));
+        assert_eq!(geom(Activity::Timer, &st).unwrap().w, WATCH_W);
+        st.pomodoro.start_timer(st.now, 5);
+        assert!(!stopwatch_shows(&st));
+        assert_eq!((geom(Activity::Timer, &st).unwrap().w, time(&st)), (TIMER_W, "05:00".into()));
+        st.pomodoro.reset();
+        st.now += 3600.0;
+        assert_eq!((geom(Activity::Timer, &st).unwrap().w, time(&st)), (WATCH_LONG_W, "1:00:00".into()));
+        st.stopwatch.reset();
+        assert_eq!(current_activity(&st), None);
     }
 
     #[test]

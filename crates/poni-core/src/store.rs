@@ -41,6 +41,11 @@ pub struct Store {
     /// Day key → completed focus sessions.
     pub focus_sessions: BTreeMap<String, u32>,
     pub last_page: String,
+    /// The Focus page's view last picked ("focus", "timer", "stopwatch").
+    pub focus_view: String,
+    /// The free timer's length, minutes (0: never set,
+    /// `stopwatch::timer_len`).
+    pub timer_min: u32,
     /// The Script page's script and its pace.
     pub script: crate::script::Script,
     /// The Today page's own events.
@@ -56,6 +61,8 @@ impl Default for Store {
             shelf: Shelf::default(),
             focus_sessions: BTreeMap::new(),
             last_page: String::new(),
+            focus_view: String::new(),
+            timer_min: 0,
             script: crate::script::Script::default(),
             agenda: crate::agenda::Agenda::default(),
         }

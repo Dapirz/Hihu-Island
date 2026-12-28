@@ -226,12 +226,13 @@ pub const TASKS: Addon = Addon {
     on_by_default: true,
 };
 
-/// Focus: the Focus page's Pomodoro timer. Built in and on until switched
-/// off; off, it has no tab and no timer runs (one running stops).
+/// Focus: the Focus page's Pomodoro timer, free timer and stopwatch. Built
+/// in and on until switched off; off, it has no tab and nothing runs (what
+/// was running stops).
 pub const FOCUS: Addon = Addon {
     id: "focus",
     title: "Focus",
-    blurb: "A Pomodoro timer that counts down on the island.",
+    blurb: "A Pomodoro timer, a free timer and a stopwatch, shown on the island.",
     tag: "",
     files: &[],
     on_by_default: true,

@@ -374,6 +374,7 @@ impl App {
         let focus_id = poni_core::addons::FOCUS.id;
         if before.addon_on(focus_id) && !self.st.settings.addon_on(focus_id) {
             self.st.pomodoro.reset_all();
+            self.st.stopwatch.reset();
         }
         // Script reader switched off: a reading under way ends.
         let script_id = poni_core::addons::SCRIPT_READER.id;

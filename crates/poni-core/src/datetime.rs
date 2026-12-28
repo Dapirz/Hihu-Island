@@ -113,10 +113,15 @@ pub fn fmt_duration(secs: f64) -> String {
     }
 }
 
-/// Countdown "24:59" — rounds up so a timer shows 25:00 at start and 0:00 only at the end.
+/// Countdown "24:59", or "1:30:00" from an hour: rounds up so a timer shows
+/// 25:00 at start and 0:00 only at the end.
 pub fn fmt_countdown(secs: f64) -> String {
     let s = secs.max(0.0).ceil() as u64;
-    format!("{:02}:{:02}", s / 60, s % 60)
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
 }
 
 /// Month grid with weeks starting on Monday: 6 rows × 7 columns of day
@@ -173,6 +178,9 @@ mod tests {
         assert_eq!(fmt_countdown(1500.0), "25:00");
         assert_eq!(fmt_countdown(1499.2), "25:00");
         assert_eq!(fmt_countdown(0.0), "00:00");
+        assert_eq!(fmt_countdown(3599.0), "59:59");
+        assert_eq!(fmt_countdown(3599.5), "1:00:00");
+        assert_eq!(fmt_countdown(23.0 * 3600.0 + 59.0 * 60.0), "23:59:00");
     }
 
     #[test]

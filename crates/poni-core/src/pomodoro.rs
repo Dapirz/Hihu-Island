@@ -8,7 +8,7 @@ pub enum Phase {
     Focus,
     ShortBreak,
     LongBreak,
-    /// A quick timer (5, 10 or 15 min): no session, round or break.
+    /// The free timer (the Focus page's Timer view): no session, round or break.
     Timer,
 }
 
@@ -73,7 +73,7 @@ pub struct Pomodoro {
     pub run: RunState,
     /// Focus sessions completed in the current long-break cycle.
     pub cycle_done: u32,
-    /// The quick timer's length, minutes.
+    /// The free timer's length, minutes.
     pub timer_min: u32,
     /// The phase the quick timer took the place of: back to it afterwards.
     before_timer: Phase,

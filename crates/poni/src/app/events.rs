@@ -519,6 +519,7 @@ impl App {
     fn set_page(&mut self, p: PageKind) {
         if p != self.st.page {
             self.leave_today_edit();
+            self.st.ui.focus_view = None;
             self.st.page = p;
             // Settings is never where the island opens next time.
             if p != PageKind::Settings {

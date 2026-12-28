@@ -1,25 +1,34 @@
-//! Focus page: a Pomodoro timer.
+//! Focus page: a Pomodoro timer, a free timer and a stopwatch, one view
+//! at a time, picked in the control on top.
 //!
-//! Left: a large progress ring in the phase colour with the countdown inside
+//! Focus and Timer. Left: a large progress ring in the phase colour with the countdown inside
 //! (and the wall-clock end time while running). Right: a neutral segmented
 //! control to pick the phase while idle (a plain status line while a session
 //! runs), Start/Pause/Resume as the page's one primary action plus Reset and
 //! Skip, and today's completed sessions with the long-break cycle as dots.
 //!
-//! The countdown repaints once per second through the app's wake timer; the
-//! only continuous animations here are a short ring "rewind" when the phase is
-//! reset, skipped or switched, and the segmented control's selection gliding.
+//! The stopwatch is its time, big, over its buttons.
+//!
+//! The countdown (and the stopwatch) repaint once per second through the app's
+//! wake timer; the only continuous animations here are a short ring "rewind"
+//! when the phase is reset, skipped or switched, and a segmented control's
+//! selection gliding.
 
 use crate::gfx::{ts, TextStyle, Weight};
 use crate::icons::Icon;
 use crate::state::{AppState, InlineAction, NoticeAction};
 use crate::ui::{wid, wid_n, PillStyle, Ui, PILL_GAP, PILL_REGULAR, PILL_SMALL};
-use poni_core::datetime::{fmt_clock, fmt_countdown, LocalDateTime};
+use poni_core::datetime::{fmt_clock, fmt_countdown, fmt_duration, LocalDateTime};
 use poni_core::geom::{lerp, palette, Color, Point, Rect};
 use poni_core::pomodoro::{Phase, PhaseEnded, RunState};
+use poni_core::stopwatch::{fmt_minutes, step_timer, timer_len};
 use std::cell::Cell;
 
-const HEIGHT: f32 = 144.0;
+/// Under the views' control: the ring's height, which every view keeps to,
+/// so switching never changes the island's height.
+const BODY_H: f32 = 144.0;
+const TOP_H: f32 = PILL_SMALL;
+const TOP_GAP: f32 = 10.0;
 const RING_R: f32 = 54.0;
 const RING_W: f32 = 7.0;
 /// The neutral track under every progress ring.
@@ -32,8 +41,12 @@ const BUTTON_H: f32 = PILL_REGULAR;
 const STATS_H: f32 = 16.0;
 /// Vertical gap between the rows of the controls column.
 const ROW_GAP: f32 = 10.0;
-/// The quick timers' lengths, minutes, on the column's last row (idle only).
-const QUICK_MIN: [u32; 3] = [5, 10, 15];
+/// The free timer's preset lengths, minutes.
+const QUICK_MIN: [u32; 4] = [5, 15, 25, 50];
+/// The length fields: their − and + buttons and the number between.
+const STEP_D: f32 = 24.0;
+const FIELD_W: f32 = 58.0;
+const FIELD_GAP: f32 = 14.0;
 /// The primary capsule never gets narrower than this (it doesn't resize between Start/Pause/Resume).
 const TOGGLE_MIN_W: f32 = 112.0;
 /// Segmented control: selection inset inside the track, label padding, name→minutes gap.
@@ -54,6 +67,66 @@ pub fn phase_color(p: Phase) -> Color {
         Phase::Focus => palette::ORANGE,
         Phase::ShortBreak | Phase::LongBreak => palette::GREEN,
         Phase::Timer => palette::BLUE,
+    }
+}
+
+/// The page's three views.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Focus,
+    Timer,
+    Stopwatch,
+}
+
+impl View {
+    const ALL: [View; 3] = [View::Focus, View::Timer, View::Stopwatch];
+
+    fn label(self) -> &'static str {
+        match self {
+            View::Focus => "Focus",
+            View::Timer => "Timer",
+            View::Stopwatch => "Stopwatch",
+        }
+    }
+
+    /// As data.json keeps it.
+    fn key(self) -> &'static str {
+        match self {
+            View::Focus => "focus",
+            View::Timer => "timer",
+            View::Stopwatch => "stopwatch",
+        }
+    }
+
+    fn from_key(k: &str) -> Self {
+        Self::ALL.into_iter().find(|v| v.key() == k).unwrap_or_default()
+    }
+}
+
+/// The view shown: the one picked while the page is open, else the one the
+/// page opens on.
+pub fn view(st: &AppState) -> View {
+    st.ui.focus_view.unwrap_or_else(|| opening_view(st))
+}
+
+/// The view last picked, unless something runs and that isn't it.
+fn opening_view(st: &AppState) -> View {
+    let last = View::from_key(&st.store.focus_view);
+    let countdown = st.pomodoro.is_active().then(|| if st.pomodoro.phase == Phase::Timer { View::Timer } else { View::Focus });
+    let watch = st.stopwatch.is_active().then_some(View::Stopwatch);
+    if countdown == Some(last) || watch == Some(last) {
+        return last;
+    }
+    countdown.or(watch).unwrap_or(last)
+}
+
+/// Show `v`, and open on it from now.
+fn pick(st: &mut AppState, v: View) {
+    st.ui.focus_view = Some(v);
+    if st.store.focus_view != v.key() {
+        st.store.focus_view = v.key().into();
+        st.save();
     }
 }
 
@@ -104,7 +177,8 @@ impl SegTween {
 
 thread_local! {
     static RING: Cell<RingTween> = const { Cell::new(RingTween::new()) };
-    static SEG: Cell<SegTween> = const { Cell::new(SegTween::new()) };
+    /// The views' control's selection, and the Focus view's phases'.
+    static SEG: [Cell<SegTween>; 2] = const { [Cell::new(SegTween::new()), Cell::new(SegTween::new())] };
     /// (end of the running phase, its wall-clock minute of the day) for "until HH:MM".
     static END_MINUTE: Cell<(f64, f64, i64)> = const { Cell::new((f64::NAN, 0.0, 0)) };
 }
@@ -141,8 +215,8 @@ fn ring_state(now: f64, target: f32, color: Color) -> (f32, Color, bool) {
 }
 
 /// Selection (x, width) to draw this frame, plus whether it is still gliding.
-fn seg_state(now: f64, target: (f32, f32)) -> ((f32, f32), bool) {
-    let mut s = SEG.with(Cell::get);
+fn seg_state(slot: usize, now: f64, target: (f32, f32)) -> ((f32, f32), bool) {
+    let mut s = SEG.with(|c| c[slot].get());
     if now - s.last_draw > STALE_S {
         s.start = f64::NEG_INFINITY;
     } else if target != s.target {
@@ -159,93 +233,137 @@ fn seg_state(now: f64, target: (f32, f32)) -> ((f32, f32), bool) {
     s.last_draw = now;
     s.target = target;
     s.shown = shown;
-    SEG.with(|c| c.set(s));
+    SEG.with(|c| c[slot].set(s));
     (shown, moving)
 }
 
 pub fn height(_st: &AppState) -> f32 {
-    HEIGHT
+    TOP_H + TOP_GAP + BODY_H
+}
+
+/// When the page next changes by itself: the stopwatch's next second (the
+/// countdown's comes from the app's timer, open or closed).
+pub fn next_wake(st: &AppState) -> Option<f64> {
+    if view(st) != View::Stopwatch {
+        return None;
+    }
+    st.stopwatch.next_second_boundary(st.now).map(|s| st.now + s)
 }
 
 pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
-    let now = st.now;
-    let phase = st.pomodoro.phase;
-    let color = phase_color(phase);
-    let running = st.pomodoro.is_running();
-    let active = st.pomodoro.is_active();
-    let paused = active && !running;
+    // Picked on the first draw and held, so stopping what runs doesn't
+    // change the view under the pointer.
+    let shown = view(st);
+    st.ui.focus_view = Some(shown);
+    draw_views(ui, st, area, shown);
+    let body = Rect::new(area.x, area.y + TOP_H + TOP_GAP, area.w, BODY_H);
+    match shown {
+        View::Focus => draw_focus(ui, st, body),
+        View::Timer => draw_timer(ui, st, body),
+        View::Stopwatch => draw_stopwatch(ui, st, body),
+    }
+}
 
-    // ---- Ring with the countdown (its outer edge sits on the page's left edge).
-    let rc = Point::new(area.x + RING_R + RING_W / 2.0, area.y + HEIGHT / 2.0);
-    let (progress, ring_color, tweening) = ring_state(now, st.pomodoro.progress(now), color);
+/// Focus / Timer / Stopwatch, centred on top.
+fn draw_views(ui: &mut Ui, st: &mut AppState, area: Rect, shown: View) {
+    let items = View::ALL.map(|v| (v.label(), None));
+    let w = segments_width(ui, &items);
+    let x = (area.x + (area.w - w) / 2.0).round();
+    let sel = View::ALL.iter().position(|v| *v == shown).unwrap_or(0);
+    if let Some(i) = segments(ui, st.now, 0, "focus.view", Point::new(x, area.y), &items, sel) {
+        pick(st, View::ALL[i]);
+    }
+}
+
+/// The ring with `text` in it and `label` under that, its outer edge on the
+/// left of `body`. Returns its centre.
+fn draw_ring(ui: &mut Ui, st: &AppState, body: Rect, progress: f32, color: Color, paused: bool, text: &str, label: &str, label_color: Color) -> Point {
+    let rc = Point::new(body.x + RING_R + RING_W / 2.0, body.y + body.h / 2.0);
+    let (progress, ring_color, tweening) = ring_state(st.now, progress, color);
     if tweening {
         ui.request_anim();
     }
     let arc_color = if paused { ring_color.mul_alpha(0.55) } else { ring_color };
     ui.c.ring(rc, RING_R, RING_W, progress, RING_TRACK, arc_color);
 
-    let remaining = st.pomodoro.remaining(now);
-    let countdown = fmt_countdown(remaining);
-    // Over 99 minutes the countdown gets a third digit; step down so it fits
-    // the ring. Both sizes keep the digits' baseline about 2 DIP below the centre.
-    let (size, digits_cy) = if countdown.len() > 5 { (24.0, rc.y - 8.0) } else { (ts::DISPLAY, rc.y - 10.0) };
+    // Over 99 minutes the countdown gets hours; step down so it fits the
+    // ring. Every size keeps the digits' baseline about 2 DIP below the centre.
+    let (size, digits_cy) = match text.len() {
+        0..=5 => (ts::DISPLAY, rc.y - 10.0),
+        6..=7 => (24.0, rc.y - 8.0),
+        _ => (21.0, rc.y - 7.0),
+    };
     let digits = TextStyle::new(size).weight(Weight::Semibold).tabular().center().color(if paused { palette::TEXT_DIM } else { palette::TEXT });
-    ui.c.text(&countdown, Rect::new(rc.x - 50.0, digits_cy - 20.0, 100.0, 40.0), &digits);
+    ui.c.text(text, Rect::new(rc.x - 50.0, digits_cy - 20.0, 100.0, 40.0), &digits);
+    ui.c.text(label, Rect::new(rc.x - 48.0, rc.y + 6.0, 96.0, 16.0), &TextStyle::footnote().color(label_color).center());
+    rc
+}
+
+/// The ring for the countdown under way (or the phase waiting to start).
+fn draw_countdown_ring(ui: &mut Ui, st: &AppState, body: Rect) -> Point {
+    let now = st.now;
+    let phase = st.pomodoro.phase;
+    let color = phase_color(phase);
+    let paused = st.pomodoro.is_active() && !st.pomodoro.is_running();
+    let remaining = st.pomodoro.remaining(now);
     let (label, label_color) = if paused {
-        ("Paused".to_string(), ring_color)
-    } else if running {
+        ("Paused".to_string(), color)
+    } else if st.pomodoro.is_running() {
         (format!("until {}", end_clock(st, remaining)), palette::TEXT_DIM)
     } else {
         (phase.label().to_string(), palette::TEXT_DIM)
     };
-    ui.c.text(&label, Rect::new(rc.x - 48.0, rc.y + 6.0, 96.0, 16.0), &TextStyle::footnote().color(label_color).center());
+    draw_ring(ui, st, body, st.pomodoro.progress(now), color, paused, &fmt_countdown(remaining), &label, label_color)
+}
 
-    // ---- Controls column, centred on the ring.
+/// Where the controls column starts and how wide it is, beside the ring.
+fn column(body: Rect, rc: Point) -> (f32, f32) {
     let x0 = rc.x + RING_R + RING_W / 2.0 + COLUMN_GAP;
-    let col_w = (area.right() - x0).max(0.0);
-    // The quick row's place is kept while something runs, so nothing moves.
-    let col_h = CHIP_H + ROW_GAP + BUTTON_H + ROW_GAP + STATS_H + ROW_GAP + CHIP_H;
-    let chips_y = (rc.y - col_h / 2.0).round();
-    let buttons_y = chips_y + CHIP_H + ROW_GAP;
-    let stats_y = buttons_y + BUTTON_H + ROW_GAP;
+    (x0, (body.right() - x0).max(0.0))
+}
 
-    if active {
-        // Switching is only possible while idle, so a running session shows
-        // what it is instead of a row of dead chips.
-        let minutes = (st.pomodoro.phase_duration(phase) / 60.0).round() as u32;
-        let status = format!("{} · {minutes} min", phase.label());
-        let style = TextStyle::body().weight(Weight::Semibold).color(palette::TEXT_DIM);
-        ui.c.text(&status, Rect::new(x0, chips_y, col_w, CHIP_H), &style);
-    } else {
-        draw_segments(ui, st, x0, chips_y);
-    }
+/// The countdown's status line: what runs and how long.
+fn status_line(ui: &mut Ui, st: &AppState, r: Rect) {
+    let phase = st.pomodoro.phase;
+    let minutes = (st.pomodoro.phase_duration(phase) / 60.0).round() as u32;
+    let status = format!("{} \u{b7} {}", phase.label(), fmt_minutes(minutes));
+    ui.c.text(&status, r, &TextStyle::body().weight(Weight::Semibold).color(palette::TEXT_DIM));
+}
 
+/// Start/Pause/Resume, then Reset (Stop for a free timer) and, with `skip`,
+/// Skip.
+fn draw_buttons(ui: &mut Ui, st: &mut AppState, x0: f32, y: f32, col_w: f32, skip: bool) {
+    let now = st.now;
+    let running = st.pomodoro.is_running();
+    let active = st.pomodoro.is_active();
+    let color = phase_color(st.pomodoro.phase);
     let (toggle_label, toggle_icon) = if running {
         ("Pause", Icon::Pause)
-    } else if paused {
+    } else if active {
         ("Resume", Icon::Play)
     } else {
         ("Start", Icon::Play)
     };
     // The primary keeps one width for all three labels; squeeze everything on narrow islands.
     let mut toggle_w = ["Start", "Pause", "Resume"].iter().map(|l| ui.pill_width(l, true, false)).fold(TOGGLE_MIN_W, f32::max);
-    // A quick timer is stopped, not rewound, and has nothing to skip to.
-    let timer = phase == Phase::Timer;
+    // A free timer is stopped, not rewound, and has nothing to skip to.
+    let timer = st.pomodoro.phase == Phase::Timer;
     let (reset_label, reset_icon) = if timer { ("Stop", Icon::Stop) } else { ("Reset", Icon::Reset) };
     let mut reset_w = ui.pill_width("Reset", true, false);
-    let mut skip_w = ui.pill_width("Skip", true, false);
-    let need = toggle_w + reset_w + skip_w + 2.0 * PILL_GAP;
-    if need > col_w && need > 0.0 {
-        let k = ((col_w - 2.0 * PILL_GAP) / (need - 2.0 * PILL_GAP)).clamp(0.6, 1.0);
+    let mut skip_w = if skip { ui.pill_width("Skip", true, false) } else { 0.0 };
+    let gaps = if skip { 2.0 } else { 1.0 } * PILL_GAP;
+    let need = toggle_w + reset_w + skip_w + gaps;
+    if need > col_w && need > gaps {
+        let k = ((col_w - gaps) / (need - gaps)).clamp(0.6, 1.0);
         toggle_w = (toggle_w * k).floor();
         reset_w = (reset_w * k).floor();
         skip_w = (skip_w * k).floor();
     }
-    let toggle_r = Rect::new(x0, buttons_y, toggle_w, BUTTON_H);
+    let toggle_r = Rect::new(x0, y, toggle_w, BUTTON_H);
     if ui.pill(wid("focus.toggle"), toggle_r, toggle_label, Some(toggle_icon), PillStyle::Primary(color)).clicked {
         st.pomodoro.toggle(now);
     }
-    let reset_r = Rect::new(toggle_r.right() + PILL_GAP, buttons_y, reset_w, BUTTON_H);
+    let reset_r = Rect::new(toggle_r.right() + PILL_GAP, y, reset_w, BUTTON_H);
     if active {
         if ui.pill(wid("focus.reset"), reset_r, reset_label, Some(reset_icon), PillStyle::Neutral).clicked {
             st.pomodoro.reset();
@@ -253,27 +371,161 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     } else {
         disabled_pill(ui, reset_r, "Reset", Icon::Reset);
     }
-    let skip_r = Rect::new(reset_r.right() + PILL_GAP, buttons_y, skip_w, BUTTON_H);
+    if !skip {
+        return;
+    }
+    let skip_r = Rect::new(reset_r.right() + PILL_GAP, y, skip_w, BUTTON_H);
     if timer {
         disabled_pill(ui, skip_r, "Skip", Icon::Next);
     } else if ui.pill(wid("focus.skip"), skip_r, "Skip", Some(Icon::Next), PillStyle::Neutral).clicked {
         // A skipped phase is not a completed session, so no stats or notice.
         let _ = st.pomodoro.skip(now);
     }
+}
 
+fn draw_focus(ui: &mut Ui, st: &mut AppState, body: Rect) {
+    let rc = draw_countdown_ring(ui, st, body);
+    // ---- Controls column, centred on the ring.
+    let (x0, col_w) = column(body, rc);
+    let col_h = CHIP_H + ROW_GAP + BUTTON_H + ROW_GAP + STATS_H;
+    let chips_y = (rc.y - col_h / 2.0).round();
+    let buttons_y = chips_y + CHIP_H + ROW_GAP;
+    let stats_y = buttons_y + BUTTON_H + ROW_GAP;
+
+    if st.pomodoro.is_active() {
+        // Switching is only possible while idle, so a running session shows
+        // what it is instead of a row of dead chips.
+        status_line(ui, st, Rect::new(x0, chips_y, col_w, CHIP_H));
+    } else {
+        draw_phases(ui, st, x0, chips_y);
+    }
+    draw_buttons(ui, st, x0, buttons_y, col_w, true);
     draw_stats(ui, st, Rect::new(x0, stats_y, col_w, STATS_H));
+}
 
-    if !active {
-        let mut x = x0;
-        for (i, min) in QUICK_MIN.into_iter().enumerate() {
-            let label = format!("{min} min");
-            let w = ui.pill_width(&label, false, true);
-            let r = Rect::new(x, stats_y + STATS_H + ROW_GAP, w, CHIP_H);
-            if ui.pill(wid_n("focus.quick", i as u64), r, &label, None, PillStyle::Neutral).clicked {
-                st.pomodoro.start_timer(now, min);
-            }
-            x += w + PILL_GAP;
+fn draw_timer(ui: &mut Ui, st: &mut AppState, body: Rect) {
+    let own = st.pomodoro.phase == Phase::Timer && st.pomodoro.is_active();
+    let len = timer_len(st.store.timer_min);
+    let rc = if own {
+        draw_countdown_ring(ui, st, body)
+    } else {
+        let text = fmt_countdown(f64::from(len) * 60.0);
+        draw_ring(ui, st, body, 0.0, phase_color(Phase::Timer), false, &text, "Timer", palette::TEXT_DIM)
+    };
+    let (x0, col_w) = column(body, rc);
+    if own {
+        let col_h = CHIP_H + ROW_GAP + BUTTON_H;
+        let y = (rc.y - col_h / 2.0).round();
+        status_line(ui, st, Rect::new(x0, y, col_w, CHIP_H));
+        draw_buttons(ui, st, x0, y + CHIP_H + ROW_GAP, col_w, false);
+        return;
+    }
+    let y = (rc.y - (CHIP_H + ROW_GAP + CHIP_H + ROW_GAP + BUTTON_H) / 2.0).round();
+
+    // ---- Hours and minutes.
+    let mut x = x0;
+    for (hours, value, unit) in [(true, len / 60, "h"), (false, len % 60, "min")] {
+        let slot = u64::from(hours);
+        let minus = Rect::new(x, y + (CHIP_H - STEP_D) / 2.0, STEP_D, STEP_D);
+        let plus = Rect::new(minus.right() + FIELD_W, minus.y, STEP_D, STEP_D);
+        let mut by = 0;
+        if ui.icon_button(wid_n("focus.timer.minus", slot), minus, Icon::Minus, palette::TEXT_DIM, 12.0).clicked {
+            by = -1;
         }
+        if ui.icon_button(wid_n("focus.timer.plus", slot), plus, Icon::Plus, palette::TEXT_DIM, 12.0).clicked {
+            by = 1;
+        }
+        let wheel = ui.wheel_in(Rect::new(minus.x, y, plus.right() - minus.x, CHIP_H));
+        if wheel != 0.0 {
+            by += wheel.signum() as i32;
+        }
+        let field = Rect::new(minus.right() + 2.0, y, FIELD_W - 4.0, CHIP_H);
+        ui.c.fill_rrect(field, 8.0, palette::SURFACE);
+        ui.c.text(&format!("{value} {unit}"), field, &TextStyle::body().weight(Weight::Semibold).tabular().center());
+        if by != 0 {
+            st.store.timer_min = step_timer(len, hours, by);
+            st.save();
+        }
+        x = plus.right() + FIELD_GAP;
+    }
+
+    // ---- The presets.
+    let mut x = x0;
+    let pills_y = y + CHIP_H + ROW_GAP;
+    for (i, min) in QUICK_MIN.into_iter().enumerate() {
+        let label = format!("{min} min");
+        let w = ui.pill_width(&label, false, true);
+        let style = if min == len { PillStyle::UtilityAccent(phase_color(Phase::Timer)) } else { PillStyle::Neutral };
+        if ui.pill(wid_n("focus.quick", i as u64), Rect::new(x, pills_y, w, CHIP_H), &label, None, style).clicked {
+            st.store.timer_min = min;
+            st.save();
+        }
+        x += w + PILL_GAP;
+    }
+
+    // ---- Start, and when it would end (or why it can't start).
+    let start_y = pills_y + CHIP_H + ROW_GAP;
+    let start = Rect::new(x0, start_y, ui.pill_width("Start", true, false).max(TOGGLE_MIN_W), BUTTON_H);
+    let busy = st.pomodoro.is_active();
+    if busy {
+        disabled_pill(ui, start, "Start", Icon::Play);
+    } else if ui.pill(wid("focus.timer.start"), start, "Start", Some(Icon::Play), PillStyle::Primary(phase_color(Phase::Timer))).clicked {
+        let len = timer_len(st.store.timer_min);
+        st.pomodoro.start_timer(st.now, len);
+        pick(st, View::Timer);
+    }
+    let note = if busy {
+        "A focus session is running".to_string()
+    } else {
+        let l = &st.local;
+        let secs = u32::from(l.hour) * 3600 + u32::from(l.minute) * 60 + u32::from(l.second) + len * 60;
+        let m = secs / 60 % (24 * 60);
+        let t = LocalDateTime { hour: (m / 60) as u8, minute: (m % 60) as u8, second: 0, ..st.local };
+        format!("Ends at {}", fmt_clock(&t, st.settings.use_24h))
+    };
+    let nx = start.right() + 14.0;
+    ui.c.text(&note, Rect::new(nx, start_y, (body.right() - nx).max(0.0), BUTTON_H), &TextStyle::footnote().color(palette::TEXT_DIM));
+}
+
+fn draw_stopwatch(ui: &mut Ui, st: &mut AppState, body: Rect) {
+    let now = st.now;
+    let (running, active) = (st.stopwatch.is_running(), st.stopwatch.is_active());
+    let color = phase_color(Phase::Timer);
+    let y = body.y + 8.0;
+    let time = fmt_duration(st.stopwatch.elapsed(now));
+    let digits = TextStyle::new(46.0).weight(Weight::Semibold).tabular().center().color(if active && !running { palette::TEXT_DIM } else { palette::TEXT });
+    ui.c.text(&time, Rect::new(body.x, y, body.w, 58.0), &digits);
+    let note = match st.stopwatch.started {
+        Some(t) if running => format!("Started at {}", fmt_clock(&t, st.settings.use_24h)),
+        Some(t) => format!("Paused \u{b7} started at {}", fmt_clock(&t, st.settings.use_24h)),
+        None => "Stopwatch".to_string(),
+    };
+    ui.c.text(&note, Rect::new(body.x, y + 60.0, body.w, 16.0), &TextStyle::footnote().color(palette::TEXT_DIM).center());
+
+    let toggle_label = if running {
+        "Pause"
+    } else if active {
+        "Resume"
+    } else {
+        "Start"
+    };
+    let toggle_w = ["Start", "Pause", "Resume"].iter().map(|l| ui.pill_width(l, true, false)).fold(TOGGLE_MIN_W, f32::max);
+    let reset_w = ui.pill_width("Reset", true, false);
+    let x = (body.x + (body.w - toggle_w - PILL_GAP - reset_w) / 2.0).round();
+    let by = y + 92.0;
+    let toggle = Rect::new(x, by, toggle_w, BUTTON_H);
+    let icon = if running { Icon::Pause } else { Icon::Play };
+    if ui.pill(wid("focus.watch.toggle"), toggle, toggle_label, Some(icon), PillStyle::Primary(color)).clicked {
+        st.stopwatch.toggle(now, st.local);
+        pick(st, View::Stopwatch);
+    }
+    let reset = Rect::new(toggle.right() + PILL_GAP, by, reset_w, BUTTON_H);
+    if active {
+        if ui.pill(wid("focus.watch.reset"), reset, "Reset", Some(Icon::Reset), PillStyle::Neutral).clicked {
+            st.stopwatch.reset();
+        }
+    } else {
+        disabled_pill(ui, reset, "Reset", Icon::Reset);
     }
 }
 
@@ -303,16 +555,31 @@ fn end_clock(st: &AppState, remaining: f64) -> String {
     fmt_clock(&t, st.settings.use_24h)
 }
 
-/// Focus / Short / Long as a neutral segmented control (idle only): one
-/// track, the selected segment lifted in white, no phase colour (the
-/// Start capsule is the page's only tinted control).
-fn draw_segments(ui: &mut Ui, st: &mut AppState, x0: f32, y: f32) {
-    let cfg = &st.settings.pomodoro;
-    let segs = [
-        (Phase::Focus, "Focus", cfg.focus_min),
-        (Phase::ShortBreak, "Short", cfg.short_break_min),
-        (Phase::LongBreak, "Long", cfg.long_break_min),
-    ];
+/// A segment's name and, after it, a small number.
+type Segment<'a> = (&'a str, Option<String>);
+
+/// Each segment's width, and its name's.
+fn segment_widths(ui: &mut Ui, items: &[Segment]) -> Vec<(f32, f32)> {
+    let name_st = TextStyle::body().weight(Weight::Semibold);
+    let num_st = TextStyle::footnote().tabular();
+    items
+        .iter()
+        .map(|(name, num)| {
+            let nw = ui.c.measure(name, &name_st, 200.0).0;
+            let mw = num.as_ref().map_or(0.0, |n| SEG_NUM_GAP + ui.c.measure(n, &num_st, 100.0).0);
+            ((SEG_PAD + nw + mw + SEG_PAD).ceil(), nw)
+        })
+        .collect()
+}
+
+fn segments_width(ui: &mut Ui, items: &[Segment]) -> f32 {
+    segment_widths(ui, items).iter().map(|w| w.0).sum::<f32>() + 2.0 * SEG_INSET
+}
+
+/// A neutral segmented control at `at`: one track, the selected segment
+/// lifted in white, no phase colour (the Start capsule is the only tinted
+/// control). Returns the segment clicked.
+fn segments(ui: &mut Ui, now: f64, slot: usize, id: &str, at: Point, items: &[Segment], sel: usize) -> Option<usize> {
     let name_st = TextStyle::body().weight(Weight::Semibold);
     let num_st = TextStyle::footnote().tabular();
     // Share the baseline: ascent is ~81 % of the line height for Segoe UI,
@@ -321,51 +588,65 @@ fn draw_segments(ui: &mut Ui, st: &mut AppState, x0: f32, y: f32) {
     let num_lh = ui.c.measure("2", &num_st, 100.0).1;
     let num_dy = 0.31 * (name_lh - num_lh);
 
+    let y = at.y;
     let inner_h = CHIP_H - 2.0 * SEG_INSET;
-    let mut x = x0 + SEG_INSET;
-    let mut cells: Vec<(Rect, f32, String)> = Vec::with_capacity(segs.len());
-    for (_, name, minutes) in segs.iter() {
-        let num = minutes.to_string();
-        let nw = ui.c.measure(name, &name_st, 200.0).0;
-        let mw = ui.c.measure(&num, &num_st, 100.0).0;
-        let w = (SEG_PAD + nw + SEG_NUM_GAP + mw + SEG_PAD).ceil();
-        cells.push((Rect::new(x, y + SEG_INSET, w, inner_h), nw, num));
-        x += w;
-    }
-    let track = Rect::new(x0, y, x + SEG_INSET - x0, CHIP_H);
+    let mut x = at.x + SEG_INSET;
+    let cells: Vec<(Rect, f32)> = segment_widths(ui, items)
+        .into_iter()
+        .map(|(w, nw)| {
+            let cell = (Rect::new(x, y + SEG_INSET, w, inner_h), nw);
+            x += w;
+            cell
+        })
+        .collect();
+    let track = Rect::new(at.x, y, x + SEG_INSET - at.x, CHIP_H);
     ui.c.fill_rrect(track, CHIP_H / 2.0, palette::SURFACE);
 
-    let sel = segs.iter().position(|(ph, _, _)| *ph == st.pomodoro.phase).unwrap_or(0);
-    let ((sx, sw), gliding) = seg_state(st.now, (cells[sel].0.x, cells[sel].0.w));
+    let ((sx, sw), gliding) = seg_state(slot, now, (cells[sel].0.x, cells[sel].0.w));
     if gliding {
         ui.request_anim();
     }
     ui.c.fill_rrect(Rect::new(sx, y + SEG_INSET, sw, inner_h), inner_h / 2.0, Color::white(0.16));
 
     let mut picked = None;
-    for (i, ((ph, name, _), (r, nw, num))) in segs.iter().zip(cells.iter()).enumerate() {
-        let (name_c, num_c) = if i == sel {
-            (palette::TEXT, palette::TEXT_DIM)
+    for (i, ((name, num), (r, nw))) in items.iter().zip(cells.iter()).enumerate() {
+        let name_c = if i == sel {
+            palette::TEXT
         } else {
-            let resp = ui.button(wid_n("focus.chip", i as u64), Rect::new(r.x, y, r.w, CHIP_H));
+            let resp = ui.button(wid_n(id, i as u64), Rect::new(r.x, y, r.w, CHIP_H));
             if resp.clicked {
-                picked = Some(*ph);
+                picked = Some(i);
             }
             if resp.pressed || resp.hovered {
                 ui.c.fill_rrect(*r, inner_h / 2.0, Color::white(if resp.pressed { 0.10 } else { 0.06 }));
-                (palette::TEXT, palette::TEXT_DIM)
+                palette::TEXT
             } else {
-                (palette::TEXT_DIM, palette::TEXT_DIM)
+                palette::TEXT_DIM
             }
         };
         let tx = r.x + SEG_PAD;
         ui.c.text(name, Rect::new(tx, y, nw + 2.0, CHIP_H), &name_st.color(name_c));
-        let nx = tx + nw + SEG_NUM_GAP;
-        ui.c.text(num, Rect::new(nx, y + num_dy, (r.right() - nx).max(0.0), CHIP_H), &num_st.color(num_c));
+        if let Some(num) = num {
+            let nx = tx + nw + SEG_NUM_GAP;
+            ui.c.text(num, Rect::new(nx, y + num_dy, (r.right() - nx).max(0.0), CHIP_H), &num_st.color(palette::TEXT_DIM));
+        }
     }
-    if let Some(ph) = picked {
+    picked
+}
+
+/// Focus / Short / Long with their minutes (idle only).
+fn draw_phases(ui: &mut Ui, st: &mut AppState, x0: f32, y: f32) {
+    let cfg = &st.settings.pomodoro;
+    let phases = [Phase::Focus, Phase::ShortBreak, Phase::LongBreak];
+    let items = [
+        ("Focus", Some(cfg.focus_min.to_string())),
+        ("Short", Some(cfg.short_break_min.to_string())),
+        ("Long", Some(cfg.long_break_min.to_string())),
+    ];
+    let sel = phases.iter().position(|ph| *ph == st.pomodoro.phase).unwrap_or(0);
+    if let Some(i) = segments(ui, st.now, 1, "focus.chip", Point::new(x0, y), &items, sel) {
         // set_phase also closes a finished cycle (like ending a long break does).
-        st.pomodoro.set_phase(ph);
+        st.pomodoro.set_phase(phases[i]);
     }
 }
 
@@ -421,7 +702,7 @@ fn sessions_text(n: u32) -> String {
 /// Called by the app when a Pomodoro phase finishes on its own.
 pub fn on_phase_ended(st: &mut AppState, e: PhaseEnded) {
     if e.ended == Phase::Timer {
-        let subtitle = format!("{} min", st.pomodoro.timer_min);
+        let subtitle = fmt_minutes(st.pomodoro.timer_min);
         st.notify(Icon::Timer, phase_color(e.ended), "Timer done".to_string(), subtitle, 6.0, Some(NoticeAction::OpenPage(super::PageKind::Focus)));
         st.chime();
         return;

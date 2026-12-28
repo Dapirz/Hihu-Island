@@ -119,6 +119,8 @@ pub fn target(mode: &Mode, st: &AppState) -> Target {
     // countdown with nothing else running.
     match activities::top_activity(mode, st) {
         Some(Activity::Media | Activity::MediaTimer) => song(st),
+        // The stopwatch counts up to nothing: the track alone.
+        Some(Activity::Timer) if activities::stopwatch_shows(st) => Target::NOTHING,
         Some(Activity::Timer) => timer(st),
         Some(Activity::Prayer) => countdown(st),
         None => Target::NOTHING,
@@ -596,6 +598,10 @@ mod tests {
         st.pomodoro.pause(st.now);
         let t = target(&Mode::Activity(Activity::Timer), &st);
         assert!(t.rate == 0.0 && (t.color.a - PAUSED_ALPHA).abs() < 1e-6, "{t:?}");
+        // The stopwatch counts up to nothing: the track alone.
+        let mut watch = state();
+        watch.stopwatch.start(100.0, watch.local);
+        assert_eq!(target(&Mode::Activity(Activity::Timer), &watch), Target::NOTHING);
         // With music it's the song's ring.
         let mut both = song_state(true, 200.0);
         both.pomodoro.start(both.now);

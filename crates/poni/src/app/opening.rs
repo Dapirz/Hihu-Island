@@ -28,6 +28,8 @@ impl App {
             self.retry_mic_hotkey();
             self.retry_snip_hotkeys();
             self.st.ui.ping_graph = false;
+            // The Focus page opens on its own view again.
+            self.st.ui.focus_view = None;
             self.cancel_hover();
             if self.st.page == PageKind::Notifications {
                 self.st.recent_unseen = 0;

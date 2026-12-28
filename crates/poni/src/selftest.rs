@@ -99,7 +99,9 @@ const SETTLE_TIMEOUT: f64 = 3.0;
 const SOFT_GPU_SETTLE_TIMEOUT: f64 = 8.0;
 /// Seconds to wait for a simulated tab click to switch the page.
 const CLICK_TIMEOUT: f64 = 1.5;
-/// Stop visiting scenes after this many seconds. The 89 scenes take about
+/// Stop visiting scenes after this many seconds: 120 since the free timer's
+/// and the stopwatch's scenes brought the list to 108, past what 90 held on
+/// the software renderer of a busy PC. The older history: the 89 scenes take about
 /// 45 s under Wine at 100 % (a busy machine is the slow end); on CI the Oyen
 /// theme with Japanese lyrics is the slowest run, about 63 s with 85 (it
 /// reached the old 50 s at scene 80 once the Today scenes came in, and 65 s
@@ -109,7 +111,7 @@ const CLICK_TIMEOUT: f64 = 1.5;
 /// 3.5 s, or the Diorama runs' own pictures, about 7 s, which the deadline
 /// leaves out, or 40 s more for the animation runs, stays under it), the
 /// Wine runner 180 s.
-const SCENE_DEADLINE: f64 = 90.0;
+const SCENE_DEADLINE: f64 = 120.0;
 /// Give up waiting for PNG writers at this point: 3.5 s after the scene
 /// deadline, so the last scenes' pictures get their time however long the
 /// run took. (It was a fixed 43.5 s, left behind when SCENE_DEADLINE went
@@ -404,7 +406,7 @@ enum Scene {
     ShelfDrop,
     /// An empty shelf: the drop zone.
     ShelfEmpty,
-    /// The Focus page with nothing running: the quick timers' row.
+    /// The Focus page with nothing running.
     FocusIdle,
     /// Click the first header tab on the Today page; expect the Music page.
     TabClick,
@@ -563,6 +565,24 @@ enum Scene {
     /// once it's off.
     NotifyDnd,
     DndSummary,
+    /// The Focus page's Timer view: idle at 1 h 30, running with hours left,
+    /// and idle while a focus session runs.
+    TimerIdle,
+    TimerRunning,
+    TimerBusy,
+    /// Its Stopwatch view: never started, and past an hour.
+    StopwatchIdle,
+    StopwatchPage,
+    /// The stopwatch on the closed island: running, paused past an hour, and
+    /// under a song.
+    StopwatchClosed,
+    StopwatchPaused,
+    StopwatchMusic,
+    /// A countdown of ten hours or more, alone and under a song.
+    TimerHour,
+    TimerHourMusic,
+    /// A focus session and the stopwatch at once: the countdown shows.
+    BothClocks,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -628,7 +648,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 97] = [
+const SCENES: [Scene; 108] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -760,6 +780,19 @@ const SCENES: [Scene; 97] = [
     // Following Windows' Do not disturb.
     Scene::NotifyDnd,
     Scene::DndSummary,
+    // The free timer and the stopwatch: their views on the page, then the
+    // closed island, alone, with hours, under music and both at once.
+    Scene::TimerIdle,
+    Scene::TimerRunning,
+    Scene::TimerBusy,
+    Scene::StopwatchIdle,
+    Scene::StopwatchPage,
+    Scene::StopwatchClosed,
+    Scene::StopwatchPaused,
+    Scene::StopwatchMusic,
+    Scene::TimerHour,
+    Scene::TimerHourMusic,
+    Scene::BothClocks,
 ];
 
 impl Scene {
@@ -786,6 +819,17 @@ impl Scene {
             Scene::KaraokePage => "page-media-karaoke".into(),
             Scene::NotifyDnd => "page-notifications-dnd".into(),
             Scene::DndSummary => "dnd-summary-notice".into(),
+            Scene::TimerIdle => "page-timer-idle".into(),
+            Scene::TimerRunning => "page-timer-running".into(),
+            Scene::TimerBusy => "page-timer-busy".into(),
+            Scene::StopwatchIdle => "page-stopwatch-idle".into(),
+            Scene::StopwatchPage => "page-stopwatch".into(),
+            Scene::StopwatchClosed => "stopwatch-activity".into(),
+            Scene::StopwatchPaused => "stopwatch-paused".into(),
+            Scene::StopwatchMusic => "media-stopwatch".into(),
+            Scene::TimerHour => "timer-hours".into(),
+            Scene::TimerHourMusic => "media-timer-hours".into(),
+            Scene::BothClocks => "both-clocks".into(),
             Scene::Page(p) => format!("page-{}", p.key()),
             Scene::ShelfDrop => "page-shelf-drop".into(),
             Scene::ShelfEmpty => "page-shelf-empty".into(),
@@ -863,7 +907,7 @@ impl Scene {
         match self {
             Scene::Page(p) => Some(p),
             Scene::ShelfDrop | Scene::ShelfEmpty => Some(PageKind::Shelf),
-            Scene::FocusIdle => Some(PageKind::Focus),
+            Scene::FocusIdle | Scene::TimerIdle | Scene::TimerRunning | Scene::TimerBusy | Scene::StopwatchIdle | Scene::StopwatchPage => Some(PageKind::Focus),
             Scene::TabClick => Some(PageKind::ALL[0]),
             Scene::GearClick
             | Scene::SettingsStayOnTop
@@ -890,7 +934,7 @@ impl Scene {
     }
 
     fn media_playing(self) -> bool {
-        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic | Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot | Scene::KaraokeClosed) || self.expanded()
+        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic | Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot | Scene::KaraokeClosed | Scene::StopwatchMusic | Scene::TimerHourMusic) || self.expanded()
     }
 
     /// The island is off the middle of the screen.
@@ -909,7 +953,7 @@ impl Scene {
     }
 
     fn timer_running(self) -> bool {
-        matches!(self, Scene::Timer | Scene::MediaTimer | Scene::CapsTimer) || self.expanded()
+        matches!(self, Scene::Timer | Scene::MediaTimer | Scene::CapsTimer | Scene::BothClocks) || self.expanded()
     }
 }
 
@@ -2304,6 +2348,7 @@ impl SelfTest {
         // With an output known, the lyrics offer its timing on hover.
         st.output_id = if scene == Scene::LyricsOther { "selftest".into() } else { String::new() };
         st.pomodoro.run = if scene.timer_running() && scene != Scene::FocusIdle { RunState::Running { ends_at: now + TIMER_LEFT_S } } else { RunState::Idle };
+        seed_clocks(st, scene, now);
 
         let until = now + 30.0;
         st.hud = match scene {
@@ -2984,6 +3029,19 @@ impl SelfTest {
             let want = scene != Scene::Timer && themed;
             checks.push(check("cover-tint", if want { k > 0.99 } else { k == 0.0 }, format!("{k:.2} of the cover's shade, want {}", if want { "all" } else { "none" })));
         }
+        if let Some(want) = timer_view(scene) {
+            let got = crate::pages::focus::view(&app.st);
+            checks.push(check("focus-view", got == want, format!("{got:?}, want {want:?}")));
+        }
+        if matches!(scene, Scene::StopwatchClosed | Scene::StopwatchPaused | Scene::StopwatchMusic | Scene::BothClocks) {
+            // The stopwatch is the Timer activity, and a countdown beside it
+            // takes the island.
+            use crate::activities::Activity;
+            let (mode, _) = app.selftest_mode();
+            let want = if scene == Scene::StopwatchMusic { Activity::MediaTimer } else { Activity::Timer };
+            let watch = crate::activities::stopwatch_shows(&app.st);
+            checks.push(check("stopwatch-closed", mode == Mode::Activity(want) && watch == (scene != Scene::BothClocks), format!("{mode:?} (want {want:?}), the stopwatch shows: {watch}")));
+        }
         if scene == Scene::PrayerIqomah {
             let line = crate::activities::prayer_line(&app.st).unwrap_or_default();
             let (mode, _) = app.selftest_mode();
@@ -3339,6 +3397,58 @@ fn karaoke_lyrics(track_key: &str) -> LyricsState {
         })
         .collect();
     LyricsState { track_key: track_key.to_string(), status: LyricsStatus::Found, lyrics: Some(lyrics), source: "Sample".into(), ruby, content: 2, ..Default::default() }
+}
+
+/// The Focus page's view a `scene` of the free timer or the stopwatch shows.
+fn timer_view(scene: Scene) -> Option<crate::pages::focus::View> {
+    use crate::pages::focus::View;
+    match scene {
+        Scene::TimerIdle | Scene::TimerRunning | Scene::TimerBusy => Some(View::Timer),
+        Scene::StopwatchIdle | Scene::StopwatchPage => Some(View::Stopwatch),
+        _ => None,
+    }
+}
+
+/// The free timer and the stopwatch as `scene` has them (off in the others).
+fn seed_clocks(st: &mut AppState, scene: Scene, now: f64) {
+    use crate::pages::focus::View;
+    // Picked (which a running focus session doesn't override) and remembered
+    // (which opening the island goes by).
+    let view = timer_view(scene);
+    st.ui.focus_view = view;
+    st.store.focus_view = match view {
+        Some(View::Timer) => "timer".into(),
+        Some(View::Stopwatch) => "stopwatch".into(),
+        _ => String::new(),
+    };
+    st.store.timer_min = if scene == Scene::TimerIdle { 90 } else { 0 };
+    // A free timer's length and what is left of it.
+    let timer = match scene {
+        Scene::TimerRunning => Some((150, 7384.5)),
+        Scene::TimerHour | Scene::TimerHourMusic => Some((1439, 82_000.5)),
+        _ => None,
+    };
+    if matches!(scene, Scene::TimerIdle | Scene::StopwatchIdle | Scene::StopwatchPage | Scene::StopwatchClosed | Scene::StopwatchPaused | Scene::StopwatchMusic) {
+        st.pomodoro.run = RunState::Idle;
+    }
+    if let Some((min, left)) = timer {
+        st.pomodoro.run = RunState::Idle;
+        st.pomodoro.start_timer(now, min);
+        st.pomodoro.run = RunState::Running { ends_at: now + left };
+    }
+    // How long the stopwatch has counted.
+    let counted = match scene {
+        Scene::StopwatchPage | Scene::StopwatchPaused => Some(3725.5),
+        Scene::StopwatchClosed | Scene::StopwatchMusic | Scene::BothClocks => Some(754.5),
+        _ => None,
+    };
+    st.stopwatch.reset();
+    if let Some(s) = counted {
+        st.stopwatch.start(now - s, st.local);
+        if scene == Scene::StopwatchPaused {
+            st.stopwatch.pause(now);
+        }
+    }
 }
 
 fn seed_clipboard(st: &mut AppState, scene: Scene) {
@@ -3760,8 +3870,9 @@ fn ring_checks(frame: &Frame, app: &App, scene: Scene, body: Rect, scale: f32, g
         // An open page keeps the song's ring, if a song is on.
         _ if scene.expanded() && app.st.media.as_ref().is_some_and(|m| m.is_playing()) => Some(("Song", None)),
         _ if scene.expanded() => Some(("Nothing", Some(0.0))),
-        Scene::Media | Scene::MediaTimer | Scene::MessageOverMusic | Scene::CountdownMusic | Scene::IqomahMusic => Some(("Song", None)),
-        Scene::Timer | Scene::CapsTimer => Some(("Timer", Some(timer))),
+        Scene::Media | Scene::MediaTimer | Scene::MessageOverMusic | Scene::CountdownMusic | Scene::IqomahMusic | Scene::StopwatchMusic | Scene::TimerHourMusic => Some(("Song", None)),
+        Scene::Timer | Scene::CapsTimer | Scene::BothClocks => Some(("Timer", Some(timer))),
+        Scene::StopwatchClosed | Scene::StopwatchPaused => Some(("Nothing", Some(0.0))),
         Scene::VolumeHud | Scene::VolumeMusic => Some(("Volume", Some(0.64))),
         Scene::ChargingHud => Some(("Power", Some(0.76))),
         Scene::LowBatteryHud => Some(("Power", Some(f32::from(LOW_BATTERY) / 100.0))),

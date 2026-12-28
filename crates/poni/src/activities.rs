@@ -11,7 +11,7 @@ use crate::island::Geom;
 use crate::pages::{self, PageKind};
 use crate::state::{AppState, HudKind, InlineAction, Notice};
 use crate::ui::{wid, PillStyle, Ui, PILL_SMALL};
-use poni_core::datetime::{fmt_clock, fmt_countdown};
+use poni_core::datetime::{fmt_clock, fmt_countdown, fmt_duration};
 use poni_core::geom::{clamp01, palette, Color, Point, Rect};
 use poni_core::pomodoro::Phase;
 use poni_core::settings::{IdleStyle, Theme};
@@ -162,6 +162,12 @@ pub fn prayer_line(st: &AppState) -> Option<String> {
     Some(format!("{name} in {clock}"))
 }
 
+/// The Timer activity is the stopwatch's: it runs or is paused, and no
+/// countdown is under way (a countdown takes the island first).
+pub fn stopwatch_shows(st: &AppState) -> bool {
+    st.stopwatch.is_active() && !st.pomodoro.is_active()
+}
+
 pub fn current_activity(st: &AppState) -> Option<Activity> {
     // The few minutes before a prayer (or Imsak, or an iqomah) come first:
     // they don't come back. What else runs stays above their row
@@ -176,7 +182,7 @@ pub fn current_activity(st: &AppState) -> Option<Activity> {
 fn other_activity(st: &AppState) -> Option<Activity> {
     let media = st.settings.show_media_activity
         && st.media.as_ref().is_some_and(|m| !m.is_blip() && (m.is_playing() || paused_keeps(st) || media_grace_end(st).is_some_and(|end| st.now < end)));
-    let timer = st.pomodoro.is_active();
+    let timer = st.pomodoro.is_active() || st.stopwatch.is_active();
     match (media, timer) {
         (true, true) => Some(Activity::MediaTimer),
         (true, false) => Some(Activity::Media),
@@ -511,6 +517,11 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
                 Geom::new(w, 32.0, 15.0)
             }
         }
+        Mode::Activity(Activity::Timer) if stopwatch_shows(st) => {
+            // Wider once the time has hours.
+            let long = fmt_duration(st.stopwatch.elapsed(st.now)).len() > 5;
+            Geom::new(if long { 184.0 } else { 168.0 }, 32.0, 15.0)
+        }
         Mode::Activity(Activity::Timer) => {
             // "MM:SS" until the countdown needs another digit.
             let long = fmt_countdown(st.pomodoro.remaining(st.now)).len() > 5;
@@ -648,6 +659,12 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
     // What runs above a pop-up's row changes on its own as before.
     if let Some(t) = popup_top(m, st).and_then(|(top, _)| next_wake(&top, st)) {
         consider(t);
+    }
+    // The stopwatch's next second (a countdown's comes from the app).
+    if matches!(m, Mode::Activity(Activity::Timer | Activity::MediaTimer)) && stopwatch_shows(st) {
+        if let Some(s) = st.stopwatch.next_second_boundary(now) {
+            consider(now + s + 0.005);
+        }
     }
     // A new song's peek ends (stepped aside, the island goes back then). No
     // frames run for music with the timer, so it wakes for that too.
@@ -1065,6 +1082,15 @@ fn draw_activity(ui: &mut Ui, st: &mut AppState, a: Activity, body: Rect) {
     match a {
         Activity::Media if crate::smoke::two_rows(st) => crate::smoke::draw_media(ui, st, body),
         Activity::Media => draw_music(ui, st, body, true),
+        Activity::Timer if stopwatch_shows(st) => {
+            let paused = !st.stopwatch.is_running();
+            let glyph = Rect::new(body.x + 12.0, cy - 9.0, 18.0, 18.0);
+            ui.c.icon(if paused { Icon::Pause } else { Icon::Timer }, glyph, if paused { palette::TEXT_DIM } else { palette::BLUE });
+            let label = TextStyle::body().weight(Weight::Semibold).color(palette::TEXT_DIM);
+            ui.c.text("Stopwatch", Rect::new(body.x + 38.0, body.y, 80.0, body.h), &label);
+            let text = fmt_duration(st.stopwatch.elapsed(st.now));
+            ui.c.text(&text, Rect::new(body.right() - 14.0 - 72.0, body.y, 72.0, body.h), &countdown_style(palette::BLUE, paused).right());
+        }
         Activity::Timer => {
             // Ring (with the phase glyph) on the left, digits right after it.
             let p = &st.pomodoro;
@@ -1097,16 +1123,22 @@ fn draw_activity(ui: &mut Ui, st: &mut AppState, a: Activity, body: Rect) {
         Activity::MediaTimer => {
             // Art on the left; the ring sits right next to its countdown.
             art_or_icon(ui, st, art, playing);
+            let watch = stopwatch_shows(st);
             let p = &st.pomodoro;
-            let col = phase_color(p.phase);
-            let paused = !p.is_running();
-            let text = fmt_countdown(p.remaining(st.now));
+            let col = if watch { palette::BLUE } else { phase_color(p.phase) };
+            let paused = if watch { !st.stopwatch.is_running() } else { !p.is_running() };
+            let text = if watch { fmt_duration(st.stopwatch.elapsed(st.now)) } else { fmt_countdown(p.remaining(st.now)) };
             let ts = countdown_style(col, paused);
             let (tw, _) = ui.c.measure(&text, &ts, 200.0);
             let right = body.right() - 14.0;
             ui.c.text(&text, Rect::new(right - 64.0, body.y, 64.0, body.h), &ts.right());
             let c = Point::new(right - tw - 6.0 - 7.0, cy);
-            ui.c.ring(c, 7.0, 2.2, p.progress(st.now), RING_TRACK, col);
+            if watch {
+                // Nothing to fill: the stopwatch's glyph in the ring's place.
+                ui.c.icon(if paused { Icon::Pause } else { Icon::Timer }, Rect::from_center(c, 14.0, 14.0), if paused { palette::TEXT_DIM } else { col });
+            } else {
+                ui.c.ring(c, 7.0, 2.2, p.progress(st.now), RING_TRACK, col);
+            }
         }
     }
 }
@@ -1591,6 +1623,24 @@ mod tests {
         let l = crate::aurora::relative_luminance;
         let (a, b) = (l(Color::lerp(bg, Color::white(1.0), alpha)), l(bg));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// A running stopwatch wakes on its seconds, only where it shows; a
+    /// paused one, or one behind a countdown, asks for nothing.
+    #[test]
+    fn the_stopwatch_wakes_only_while_it_shows() {
+        let mut st = AppState::new(Settings::default(), Store::default());
+        st.now = 100.0;
+        let m = Mode::Activity(Activity::Timer);
+        st.stopwatch.start(99.75, st.local);
+        let wake = next_wake(&m, &st).expect("its next second");
+        assert!((wake - 100.755).abs() < 1e-6, "{wake}");
+        assert_eq!(next_wake(&Mode::Idle, &st), None);
+        st.pomodoro.start(st.now);
+        assert_eq!(next_wake(&m, &st), None, "the countdown shows, and the app wakes for it");
+        st.pomodoro.reset();
+        st.stopwatch.pause(st.now);
+        assert_eq!(next_wake(&m, &st), None);
     }
 
     #[test]
