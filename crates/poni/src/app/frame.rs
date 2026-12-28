@@ -519,7 +519,8 @@ impl App {
         // drifting progress bar near 30) and pauses while the session is locked or the display off.
         let ambient_ok = !self.session_locked && !self.display_off;
         let eq_live = ambient_ok && activities::is_live(&self.mode, &self.st);
-        let drift_live = ambient_ok && ui_live;
+        // Edge light's ring on an open page is a drifting bar too.
+        let drift_live = ambient_ok && (ui_live || self.ring_clock());
         self.glass_moving = glass_moving;
         let moving = !self.island.settled()
             || anim
@@ -683,10 +684,18 @@ impl App {
         }
     }
 
+    /// Edge light's ring keeps the ambient clock running (`edge::clock`). The
+    /// ring forgets its target wherever it isn't drawn, so another theme, or
+    /// none on the body, asks for nothing.
+    pub(super) fn ring_clock(&self) -> bool {
+        let open = matches!(self.mode, Mode::Expanded(_));
+        self.ring.target().is_some_and(|t| edge::clock(&t, open, self.st.power.saver))
+    }
+
     /// When Edge light's ring next moves by itself, if no frames are running
     /// that would draw it anyway.
     fn ring_wake(&self) -> Option<f64> {
-        if activities::is_live(&self.mode, &self.st) || self.ring.easing() {
+        if activities::is_live(&self.mode, &self.st) || self.ring.easing() || self.ring_clock() {
             return None;
         }
         let target = self.ring.target()?;

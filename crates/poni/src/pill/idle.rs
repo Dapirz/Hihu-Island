@@ -13,7 +13,7 @@ use crate::state::AppState;
 use crate::ui::Ui;
 use poni_core::datetime::fmt_clock;
 use poni_core::geom::{palette, Color, Rect};
-use poni_core::settings::IdleStyle;
+use poni_core::settings::{IdleBattery, IdleStyle};
 use poni_core::svgpath::Seg;
 
 /// Every resting pill is this tall, and a capsule (radius = height / 2).
@@ -57,7 +57,8 @@ pub fn geom(st: &AppState) -> Option<Geom> {
             return Some(g);
         }
     }
-    match st.settings.idle_style {
+    match crate::idle_row::style(st) {
+        IdleStyle::Clock | IdleStyle::Status if crate::idle_row::on(st) => Some(crate::idle_row::geom(st)),
         // Where the status bar leaves the resting pill to us, it is the clock.
         IdleStyle::Clock | IdleStyle::Status => Some(Geom::new(clock_width(st), H, H / 2.0)),
         IdleStyle::Minimal => Some(Geom::new(MINIMAL_W, MINIMAL_H, MINIMAL_H / 2.0)),
@@ -74,7 +75,11 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, body: Rect) -> bool {
     if st.settings.idle_style == IdleStyle::Status && super::status::draw(ui, st, body) {
         return true;
     }
-    match st.settings.idle_style {
+    match crate::idle_row::style(st) {
+        IdleStyle::Clock | IdleStyle::Status if crate::idle_row::on(st) => {
+            crate::idle_row::draw(ui, st, body);
+            true
+        }
         IdleStyle::Clock | IdleStyle::Status => {
             draw_clock(ui, st, body);
             true
@@ -92,13 +97,22 @@ pub fn next_wake(_st: &AppState) -> Option<f64> {
     None
 }
 
-/// The battery the resting pill shows: its level and whether it charges.
-/// `None` on a PC without one.
-fn battery_state(st: &AppState) -> Option<(u8, bool)> {
+/// The battery the resting island shows, in every theme: its level and
+/// whether it charges. `None` on a PC without one, and where the setting
+/// (`IdleBattery`) keeps it away. Pop-ups and Edge light's ring don't ask.
+pub(crate) fn battery_state(st: &AppState) -> Option<(u8, bool)> {
     let p = &st.power;
     // Plugged in counts as charging, as the Charging pop-up has it: a full
     // battery on its charger keeps the bolt.
-    p.has_battery.then_some((p.percent.min(100), p.charging || p.on_ac))
+    let charging = p.charging || p.on_ac;
+    let percent = p.percent.min(100);
+    let shows = match st.settings.idle_battery {
+        IdleBattery::On => true,
+        IdleBattery::Unplugged => !charging,
+        IdleBattery::Low => !charging && percent <= 20,
+        IdleBattery::Off => false,
+    };
+    (p.has_battery && shows).then_some((percent, charging))
 }
 
 fn clock_width(st: &AppState) -> f32 {

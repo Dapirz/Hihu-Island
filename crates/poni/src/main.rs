@@ -37,6 +37,7 @@ mod gfx;
 mod glass;
 #[cfg(windows)]
 mod icons;
+mod idle_row;
 #[cfg(windows)]
 mod island;
 mod logo;

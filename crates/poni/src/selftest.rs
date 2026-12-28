@@ -69,7 +69,7 @@ use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::lrc::{parse_lrc, Lyrics};
 use poni_core::prayer::{PlaceList, World};
 use poni_core::pomodoro::{Phase as PomoPhase, RunState};
-use poni_core::settings::{IdleStyle, PrayerFollow, Theme};
+use poni_core::settings::{IdleBattery, IdleStyle, PrayerFollow, Theme};
 use poni_core::shelf::ShelfItem;
 use poni_core::timeline::Timeline;
 use serde::Serialize;
@@ -236,7 +236,7 @@ fn seed_notifications(st: &mut AppState, scene: Scene) {
     st.notify_access = match scene {
         Scene::NotifyAsk => NotifyAccess::Ask,
         Scene::NotifyNoPackage => NotifyAccess::NoPackage,
-        Scene::Page(PageKind::Notifications) | Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage => NotifyAccess::Allowed,
+        Scene::Page(PageKind::Notifications) | Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot => NotifyAccess::Allowed,
         _ => NotifyAccess::Unknown,
     };
     let n = &mut st.settings.notifications;
@@ -280,6 +280,10 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
             | Scene::AdzanMusic
             | Scene::PrayerLong
             | Scene::PrayerPickerPoint
+            | Scene::IdleItems
+            | Scene::IdleDots
+            | Scene::GlowDot
+            | Scene::GlowMusicDots
     );
     if !on {
         st.prayer = PrayerState::default();
@@ -327,6 +331,8 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
         Some(secs) => site.midnight(today) + secs - st.unix,
         // Half a minute after Ashar's adzan, its iqomah counting down.
         None if matches!(scene, Scene::PrayerIqomah | Scene::IqomahMusic | Scene::IqomahMessage) => ashar + 30 - st.unix,
+        // Long before Ashar's countdown: the island rests.
+        None if matches!(scene, Scene::IdleItems | Scene::IdleDots) => ashar - 40 * 60 - st.unix,
         None if scene == Scene::PrayerLong => times.maghrib - 12 * 60 - st.unix,
         None => ashar - 8 * 60 - st.unix,
     };
@@ -496,6 +502,24 @@ enum Scene {
     NetSpeed,
     /// An app on the camera and one on the microphone: the privacy dots.
     PrivacyDot,
+    /// Charging, with the idle island's battery switched off.
+    IdleBatteryOff,
+    /// Everything the idle island can hold: the time, the ping, the date,
+    /// the next prayer and the battery.
+    IdleItems,
+    /// The privacy dots and what goes round or across the whole island: the
+    /// countdown glowing with the microphone's alone, and over a song with
+    /// both; volume and a message's card over a song.
+    GlowDot,
+    GlowMusicDots,
+    VolumeMusicDot,
+    CardMusicDot,
+    /// ...and beside what rests alone: everything the idle island holds, the
+    /// status bar, the volume and the ping's graph.
+    IdleDots,
+    IdleStatusDot,
+    VolumeDots,
+    GraphDot,
     /// Pop-ups under what runs: the countdown before an adzan and the
     /// adzan's notice over a song, volume over a song, Caps Lock over Focus.
     CountdownMusic,
@@ -575,7 +599,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 77] = [
+const SCENES: [Scene; 87] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -671,6 +695,8 @@ const SCENES: [Scene; 77] = [
     Scene::PingGraph,
     Scene::NetSpeed,
     Scene::PrivacyDot,
+    Scene::IdleBatteryOff,
+    Scene::IdleItems,
     Scene::CountdownMusic,
     Scene::AdzanMusic,
     Scene::VolumeMusic,
@@ -679,6 +705,16 @@ const SCENES: [Scene; 77] = [
     Scene::PrayerLong,
     Scene::OutputHud,
     Scene::FocusIdle,
+    // The privacy dots. Late: the glow starts over in two of them, which
+    // would change the countdown pictures after them.
+    Scene::GlowDot,
+    Scene::GlowMusicDots,
+    Scene::VolumeMusicDot,
+    Scene::CardMusicDot,
+    Scene::IdleDots,
+    Scene::IdleStatusDot,
+    Scene::VolumeDots,
+    Scene::GraphDot,
     // Coordinates typed in the place picker.
     Scene::PrayerPickerPoint,
 ];
@@ -751,6 +787,16 @@ impl Scene {
             Scene::PingGraph => "ping-graph".into(),
             Scene::NetSpeed => "net-speed".into(),
             Scene::PrivacyDot => "privacy-dot".into(),
+            Scene::IdleBatteryOff => "idle-battery-off".into(),
+            Scene::IdleItems => "idle-items".into(),
+            Scene::GlowDot => "glow-dot".into(),
+            Scene::GlowMusicDots => "glow-music-dots".into(),
+            Scene::VolumeMusicDot => "volume-music-dot".into(),
+            Scene::CardMusicDot => "card-music-dot".into(),
+            Scene::IdleDots => "idle-items-dots".into(),
+            Scene::IdleStatusDot => "idle-status-dot".into(),
+            Scene::VolumeDots => "volume-dots".into(),
+            Scene::GraphDot => "ping-graph-dot".into(),
             Scene::CountdownMusic => "prayer-countdown-music".into(),
             Scene::AdzanMusic => "prayer-notice-music".into(),
             Scene::VolumeMusic => "volume-over-music".into(),
@@ -789,7 +835,7 @@ impl Scene {
     }
 
     fn media_playing(self) -> bool {
-        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic) || self.expanded()
+        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic | Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot) || self.expanded()
     }
 
     /// The island is off the middle of the screen.
@@ -918,15 +964,16 @@ struct Sight {
 
 impl Sight {
     /// From the app's state as the frame just drawn saw it. `rest` is the
-    /// Diorama picture it is, or none for a scene (the battery at 76 %, not
-    /// charging: no badge).
+    /// Diorama picture it is, or none for a scene (the battery at 76 %: a
+    /// bolt while it charges, else no badge).
     fn of(st: &AppState, rest: Option<&Rest>) -> Sight {
         let l = &st.local;
         // The time is in the sky for the clock (and a status bar left from
         // Pill); Minimal is the place alone, and so is a setting left on Eyes.
         let timed = matches!(st.settings.idle_style, IdleStyle::Clock | IdleStyle::Status);
         let clock = timed.then_some(Clock { hour: l.hour, minute: l.minute, h24: st.settings.use_24h });
-        let badge = rest.and_then(|r| r.badge);
+        let charging = timed && st.power.charging && st.settings.idle_battery == IdleBattery::On;
+        let badge = rest.map_or_else(|| charging.then_some(Badge::Charging), |r| r.badge);
         let mut moment = Moment {
             minute: (l.hour as u32 * 60 + l.minute as u32) as f32,
             sunrise: HOUSE_DAY.0,
@@ -2064,7 +2111,7 @@ impl SelfTest {
         let st = &mut app.st;
         st.settings.idle_style = match scene {
             Scene::IdleEyes => IdleStyle::Eyes,
-            Scene::IdleStatus => IdleStyle::Status,
+            Scene::IdleStatus | Scene::IdleStatusDot => IdleStyle::Status,
             _ => IdleStyle::Clock,
         };
         if st.settings.theme != self.theme {
@@ -2102,7 +2149,12 @@ impl SelfTest {
             }
         }
         let st = &mut app.st;
-        st.power = fake_power(scene == Scene::ChargingHud);
+        st.power = fake_power(matches!(scene, Scene::ChargingHud | Scene::IdleBatteryOff | Scene::IdleItems | Scene::IdleDots));
+        // What rests on the island, as usual except in its own scenes.
+        st.settings.idle_battery = if scene == Scene::IdleBatteryOff { IdleBattery::Off } else { IdleBattery::On };
+        st.settings.idle_time = true;
+        st.settings.idle_date = matches!(scene, Scene::IdleItems | Scene::IdleDots);
+        st.settings.idle_prayer = st.settings.idle_date;
         if scene == Scene::LowBatteryHud {
             st.power.percent = LOW_BATTERY;
         }
@@ -2143,10 +2195,11 @@ impl SelfTest {
         let weekly = scene == Scene::TodayRepeat;
         st.settings.cal_tasks = weekly;
         // The privacy dots, with the camera and the microphone in use.
-        let dots = scene == Scene::PrivacyDot;
-        st.settings.privacy_dot = dots;
-        st.camera_in_use = dots;
-        st.mic_in_use = dots;
+        let camera = matches!(scene, Scene::PrivacyDot | Scene::GlowMusicDots | Scene::CardMusicDot | Scene::IdleDots | Scene::VolumeDots);
+        let mic = camera || matches!(scene, Scene::GlowDot | Scene::VolumeMusicDot | Scene::IdleStatusDot | Scene::GraphDot);
+        st.settings.privacy_dot = mic;
+        st.camera_in_use = camera;
+        st.mic_in_use = mic;
         st.store.tasks.tasks.retain(|t| t.text != WEEKLY_TASK || weekly);
         if weekly && !st.store.tasks.tasks.iter().any(|t| t.text == WEEKLY_TASK) {
             let d = st.local;
@@ -2190,7 +2243,7 @@ impl SelfTest {
 
         let until = now + 30.0;
         st.hud = match scene {
-            Scene::VolumeHud | Scene::AsideHud | Scene::VolumeMusic => Some(Hud { kind: HudKind::Volume { level: 0.64, muted: false }, until }),
+            Scene::VolumeHud | Scene::AsideHud | Scene::VolumeMusic | Scene::VolumeMusicDot | Scene::VolumeDots => Some(Hud { kind: HudKind::Volume { level: 0.64, muted: false }, until }),
             Scene::ChargingHud => Some(Hud { kind: HudKind::Charging { percent: 76, plugged: true }, until }),
             Scene::BluetoothHud => {
                 Some(Hud { kind: HudKind::Bluetooth { name: "Sound Buds".into(), connected: true, battery: Some(80), audio: true }, until })
@@ -2213,7 +2266,7 @@ impl SelfTest {
                 reveal: None,
                 also: Some(InlineAction::Snooze),
             }),
-            Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage => {
+            Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot => {
                 let choices = NotificationSettings { text: scene != Scene::MessageHidden, ..Default::default() };
                 crate::pages::notifications::message_notice(&sample_message(), &choices, st.accent, now).map(|n| Notice { until, ..n })
             }
@@ -2234,15 +2287,15 @@ impl SelfTest {
         };
         st.addons.insert(JAPANESE_READINGS.id, ja);
         // The Ping add-on: on, with an echo back, in its two scenes only.
-        let ping = matches!(scene, Scene::PingIdle | Scene::PingMusic | Scene::PingGraph | Scene::NetSpeed);
+        let ping = matches!(scene, Scene::PingIdle | Scene::PingMusic | Scene::PingGraph | Scene::NetSpeed | Scene::IdleItems | Scene::IdleDots | Scene::GraphDot);
         let net = scene == Scene::NetSpeed;
         st.addons.insert(poni_core::addons::NET_SPEED.id, if net { AddonStatus::Ready } else { AddonStatus::Off });
         st.net_speed = net.then_some((1_234_000, 40_000));
         st.addons.insert(poni_core::addons::PING.id, if ping { AddonStatus::Ready } else { AddonStatus::Off });
         st.ping = ping.then_some(Some(23));
         // The graph: a minute of echoes, a slow patch and two lost.
-        st.ui.ping_graph = scene == Scene::PingGraph;
-        st.ping_history = if scene == Scene::PingGraph {
+        st.ui.ping_graph = matches!(scene, Scene::PingGraph | Scene::GraphDot);
+        st.ping_history = if st.ui.ping_graph {
             (0..60u32).map(|i| match i {
                 20 | 21 => None,
                 30..=34 => Some(140 + i),
@@ -2257,7 +2310,7 @@ impl SelfTest {
         // Notifications (on by default, but only in the Store copy: the self-test
         // runs the download): as the Store copy for its page, its notices and
         // the Settings scene with its chip.
-        st.notify_can = scene.page() == Some(PageKind::Notifications) || matches!(scene, Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::SettingsTabsStore);
+        st.notify_can = scene.page() == Some(PageKind::Notifications) || matches!(scene, Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot | Scene::SettingsTabsStore);
         // The PC's own clock (a Diorama run holds its own after this).
         clock::hold_local(None);
         seed_notifications(st, scene);
@@ -2265,6 +2318,16 @@ impl SelfTest {
             st.lyrics.wants_ja_readings = self.lyrics.wants_ja_readings || matches!(scene, Scene::JaOffer | Scene::JaGetting);
         }
         seed_prayer(st, scene, until);
+        // Diorama's picture has no words of its own to add, and Prayer times
+        // would move its sun.
+        if self.theme == Theme::Diorama && matches!(scene, Scene::IdleItems | Scene::IdleDots) {
+            st.prayer = PrayerState::default();
+            st.addons.insert(PRAYER_TIMES.id, AddonStatus::Off);
+        }
+        // The glow at its start in each picture of it.
+        if matches!(scene, Scene::GlowDot | Scene::GlowMusicDots) {
+            crate::activities::restart_glow();
+        }
         // The Script page: empty, or partway through the sample script.
         st.script = poni_core::script::Reader::default();
         if scene == Scene::ScriptReading {
@@ -2585,6 +2648,19 @@ impl SelfTest {
         let best = samples.iter().copied().fold(f64::INFINITY, f64::min);
 
         let mut checks = vec![check("settled", settled, format!("{:.0} ms (limit {:.0} ms)", waited * 1000.0, self.settle_limit(app) * 1000.0))];
+        if matches!(scene, Scene::GlowDot | Scene::GlowMusicDots) {
+            // The orange edge is at the island's real ends, past the dots.
+            let b = app.island_body_in_capture();
+            let y = ((b.y + b.h / 2.0) * scale).floor() as i32;
+            let orange = |from: f32, to: f32| {
+                ((from * scale).floor() as i32..=(to * scale).ceil() as i32).any(|x| {
+                    let [b, _, r, _] = frame.at(x, y);
+                    r > 140 && i32::from(r) - i32::from(b) > 80
+                })
+            };
+            let (left, right) = (orange(b.x, b.x + 3.0), orange(b.right() - 4.0, b.right() - 0.5));
+            checks.push(check("glow-edge", left && right, format!("orange at the left end: {left}, at the right end: {right}, {:.0}x{:.0} DIP", b.w, b.h)));
+        }
         let mut measured = 0;
         if w <= 0 || h <= 0 || px.len() != (w as usize) * (h as usize) * 4 {
             checks.push(check("pixels", false, format!("{w}x{h} frame with {} bytes", px.len())));
@@ -2614,7 +2690,7 @@ impl SelfTest {
             let top = ((edge + 3.0) * scale).round() as i32;
             let [b, g, r, a] = frame.at(cx, top);
             // Where a prayer countdown's glow tints the island's edge.
-            let glows = matches!(scene, Scene::IqomahMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::PrayerCountdown | Scene::PrayerLong | Scene::PrayerIqomah);
+            let glows = matches!(scene, Scene::IqomahMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::PrayerCountdown | Scene::PrayerLong | Scene::PrayerIqomah | Scene::GlowDot | Scene::GlowMusicDots);
             if self.glass.is_some() {
                 // Glass shows what's under it, so no one ground colour: opaque is
                 // the rule, and smoked glass (no backdrop) lets the screen through.
@@ -2850,6 +2926,34 @@ impl SelfTest {
         if scene == Scene::PrivacyDot {
             let s = &app.st;
             checks.push(check("privacy-dot", s.settings.privacy_dot && s.camera_in_use && s.mic_in_use, format!("dot {}, camera {}, mic {}", s.settings.privacy_dot, s.camera_in_use, s.mic_in_use)));
+        }
+        if matches!(scene, Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot) {
+            // The row under the song is as far in from one end as the other.
+            // (A message is Pill's own capsule, not a card with a row.)
+            let own = scene == Scene::CardMusicDot && crate::pill::on(self.theme);
+            if !own {
+                let body = app.island_body();
+                let row = crate::activities::last_row();
+                let insets = row.map(|r| (r.x - body.x, body.right() - r.right()));
+                let ok = insets.is_some_and(|(l, r)| (l - r).abs() < 0.6 && (l - 8.0).abs() < 1.0);
+                checks.push(check("row-insets", ok, format!("left and right {insets:?} DIP")));
+            }
+        }
+        if matches!(scene, Scene::IdleBatteryOff | Scene::IdleItems) {
+            let (mode, _) = app.selftest_mode();
+            let battery = crate::pill::idle::battery_state(&app.st);
+            let row = crate::idle_row::on(&app.st);
+            let body = app.island_body();
+            let items = scene == Scene::IdleItems;
+            // Diorama rests as its picture whatever else is picked.
+            let ok = mode == Mode::Idle && battery.is_some() == items && row == (items && self.theme != Theme::Diorama);
+            checks.push(check(if items { "idle-items" } else { "idle-battery-off" }, ok, format!("{mode:?}, battery {battery:?}, row {row}, {:.0}x{:.0} DIP", body.w, body.h)));
+        }
+        if scene == Scene::AddonsOn {
+            // Edge light's ring keeps the ambient clock on an open page with a
+            // song playing, and only there.
+            let (got, want) = (app.selftest_ring_clock(), self.theme == Theme::EdgeLight);
+            checks.push(check("ring-clock", got == want, format!("{got}, want {want}")));
         }
         if scene == Scene::NetSpeed {
             let label = app.st.net_speed_label().unwrap_or_default();

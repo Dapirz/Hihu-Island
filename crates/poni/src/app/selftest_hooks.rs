@@ -64,6 +64,11 @@ impl App {
         w.take_capture()
     }
 
+    /// Whether Edge light's ring keeps the frame clock running.
+    pub fn selftest_ring_clock(&self) -> bool {
+        self.ring_clock()
+    }
+
     pub fn selftest_close_settings(&mut self) {
         self.close_settings_window();
     }

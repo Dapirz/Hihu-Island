@@ -96,12 +96,15 @@ mod tests {
     fn a_backup_comes_back_whole() {
         let mut s = Settings::default();
         s.music_clock = !s.music_clock;
+        s.idle_battery = crate::settings::IdleBattery::Low;
+        s.idle_date = true;
         let mut st = Store::default();
         st.tasks.add("Bayar listrik", 1);
         st.agenda.add("Rapat", 2026, 11, 24, crate::agenda::Every::Weeks(1), Some(10), None);
         let text = make(&s, &st, 99).unwrap();
         let b = read(&text).unwrap();
         assert_eq!(b.settings.music_clock, s.music_clock);
+        assert_eq!((b.settings.idle_battery, b.settings.idle_date), (s.idle_battery, true));
         assert_eq!(b.store.tasks.tasks[0].text, "Bayar listrik");
         assert_eq!(b.store.agenda.events[0].title, "Rapat");
         // A Shelf item on a network share doesn't come back with it.

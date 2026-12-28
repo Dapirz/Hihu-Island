@@ -64,9 +64,9 @@ const RING_TRACK: Color = Color::white(0.14);
 /// Right padding of HUD content (the left icons sit 16 DIPs in).
 const HUD_PAD: f32 = 16.0;
 /// Bolt icon box and its visible extent (the path spans x 5..19 of 24).
-const BOLT: f32 = 11.0;
-const BOLT_INSET: f32 = BOLT * 5.0 / 24.0;
-const BOLT_VISIBLE: f32 = BOLT * 14.0 / 24.0;
+pub(crate) const BOLT: f32 = 11.0;
+pub(crate) const BOLT_INSET: f32 = BOLT * 5.0 / 24.0;
+pub(crate) const BOLT_VISIBLE: f32 = BOLT * 14.0 / 24.0;
 /// Gap between the idle clock and its battery badge.
 const BADGE_GAP: f32 = 6.0;
 /// The countdown before a prayer: the moon, then "Maghrib 10 min" (152,
@@ -214,19 +214,18 @@ fn new_song_peek(st: &AppState) -> bool {
 /// What sits beside the idle clock: a bolt while charging, the percentage
 /// when the battery runs low. Nothing otherwise (no ring: it read as a spinner).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ClockBadge {
+pub(crate) enum ClockBadge {
     Charging,
     Low(u8),
 }
 
-fn clock_badge(st: &AppState) -> Option<ClockBadge> {
-    let p = &st.power;
-    if !p.has_battery {
-        None
-    } else if p.charging {
+pub(crate) fn clock_badge(st: &AppState) -> Option<ClockBadge> {
+    // The battery the resting island shows (Settings > Island).
+    let (percent, _) = crate::pill::idle::battery_state(st)?;
+    if st.power.charging {
         Some(ClockBadge::Charging)
-    } else if p.percent <= 20 {
-        Some(ClockBadge::Low(p.percent))
+    } else if percent <= 20 {
+        Some(ClockBadge::Low(percent))
     } else {
         None
     }
@@ -264,6 +263,93 @@ pub fn popup_top(m: &Mode, st: &AppState) -> Option<(Mode, Geom)> {
     Some((top, base_geom(&top, st)))
 }
 
+thread_local! {
+    /// The privacy dots' room on the island being drawn ([`dot_room`]): only
+    /// what sits at the dots' height keeps clear of it; rows under it, bars
+    /// along the island and the glow take the island's whole width.
+    static ROOM: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// The last row drawn under what runs (the self-test checks it).
+    static ROW: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// How much of the body handed to a theme's drawing is short of the island's
+/// right end, for the privacy dots.
+pub(crate) fn room() -> f32 {
+    ROOM.get()
+}
+
+pub(crate) fn last_row() -> Option<Rect> {
+    ROW.get()
+}
+
+/// Let the countdown's glow start over (the self-test's pictures of it).
+pub(crate) fn restart_glow() {
+    COUNTDOWN_SEEN.set((i64::MIN, 0.0));
+}
+
+/// How much white the rows under what runs add to the island's ground, how
+/// opaque they are, and how light they may get: past this, dim words on them
+/// would drop under 3.6:1.
+const ROW_MIX: f32 = 0.12;
+const ROW_ALPHA: f32 = 0.95;
+const ROW_MAX_LUMINANCE: f32 = 0.104;
+
+/// The most white (up to [`ROW_MIX`]) `ground` takes and stays dark enough.
+fn row_mix(ground: Color) -> f32 {
+    let light = |k: f32| crate::aurora::relative_luminance(Color::lerp(ground, Color::white(1.0), k));
+    if light(ROW_MIX) <= ROW_MAX_LUMINANCE {
+        return ROW_MIX;
+    }
+    let (mut lo, mut hi) = (0.0, ROW_MIX);
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        if light(mid) <= ROW_MAX_LUMINANCE {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// What fills a row under what runs on the island's `ground` (at its bottom,
+/// where Aurora's is lightest), and whether the ground is so light that the
+/// row also needs a rim to stand out. On Aurora's gradient it is white laid
+/// over, so it follows the gradient and is lighter than it everywhere; else
+/// the ground made lighter, nearly opaque (grey on black).
+fn row_paint(theme: Theme, ground: Color) -> (Color, bool) {
+    let k = row_mix(ground);
+    let capped = k < ROW_MIX;
+    if theme == Theme::Aurora {
+        (Color::white(k * ROW_ALPHA), capped)
+    } else {
+        let c = Color::lerp(ground, Color::white(1.0), k);
+        (Color::rgba(c.r, c.g, c.b, ROW_ALPHA), capped)
+    }
+}
+
+/// The row under what runs (a pop-up, a countdown, a notification's card).
+fn fill_row(ui: &mut Ui, theme: Theme, r: Rect, radius: f32) {
+    ROW.set(Some(r));
+    let (fill, rim) = row_paint(theme, ui.c.ground_at(r.bottom()));
+    ui.c.fill_rrect(r, radius, fill);
+    if rim {
+        ui.c.stroke_rrect(r, radius - 0.5, Color::white(0.14), 1.0);
+    }
+}
+
+/// The colours of the countdown's moon and words. As a row under a song it
+/// takes the cover's: the moon its accent, the words white. Else both blue.
+pub(crate) fn prayer_colours(st: &AppState) -> (Color, Color) {
+    let song = matches!(prayer_top(st), Some((Mode::Activity(Activity::Media | Activity::MediaTimer), _)));
+    let fits = st.settings.cover_tint && !matches!(st.settings.theme, Theme::Glass | Theme::Diorama);
+    if song && fits {
+        (st.media_accent(), palette::TEXT)
+    } else {
+        (st.accent, st.accent)
+    }
+}
+
 /// The pop-up's row under what runs: as big as the pop-up on its own in
 /// this theme, inside the island's edge.
 fn popup_geom(m: &Mode, st: &AppState, top: Geom) -> Geom {
@@ -281,14 +367,14 @@ fn stacked_top(st: &AppState, body: Rect, h: f32) -> Rect {
     }
 }
 
-/// What runs, then the pop-up's row under it on a grey like a
-/// notification's card, drawn as the theme draws the pop-up alone.
+/// What runs, then the pop-up's row under it on a card like a
+/// notification's, drawn as the theme draws the pop-up alone.
 fn draw_popup_stacked(ui: &mut Ui, st: &mut AppState, m: &Mode, top: (Mode, Geom), body: Rect) {
     let (rest, g) = top;
     draw_mode(ui, st, &rest, stacked_top(st, body, g.h));
     let row_h = (body.h - g.h - CARD_INSET).max(0.0);
     let row = Rect::new(body.x + CARD_INSET, body.y + g.h, body.w - 2.0 * CARD_INSET, row_h);
-    ui.c.fill_rrect(row, (row.h / 2.0).min(22.0), Color::rgba(0.12, 0.12, 0.12, 0.95));
+    fill_row(ui, st.settings.theme, row, (row.h / 2.0).min(22.0));
     if crate::pill::draw(ui, st, m, row) {
         return;
     }
@@ -384,7 +470,8 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
         return g;
     }
     match m {
-        Mode::Idle => match st.settings.idle_style {
+        Mode::Idle => match crate::idle_row::style(st) {
+            IdleStyle::Clock | IdleStyle::Status if crate::idle_row::on(st) => crate::idle_row::geom(st),
             // The status bar is the Pill theme's; the other themes show the clock.
             IdleStyle::Clock | IdleStyle::Status => {
                 let base = if st.settings.use_24h { 84.0 } else { 104.0 };
@@ -619,10 +706,11 @@ pub fn dot_room(m: &Mode, st: &AppState) -> f32 {
 /// the first row.
 pub fn draw(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
     let room = dot_room(m, st);
-    if room == 0.0 {
-        draw_mode(ui, st, m, body);
-    } else {
-        draw_mode(ui, st, m, Rect::new(body.x, body.y, body.w - room, body.h));
+    ROOM.set(room);
+    ROW.set(None);
+    draw_mode(ui, st, m, body);
+    ROOM.set(0.0);
+    if room > 0.0 {
         let cy = body.y + body.h.min(32.0) / 2.0;
         let mut x = body.right() - DOT_END - DOT_D;
         for (on, col) in [(st.camera_in_use, CAMERA_DOT), (st.mic_in_use, MIC_DOT)] {
@@ -632,34 +720,21 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
             }
         }
     }
-    // Edge light's ring runs round the whole island, so its glow does too,
-    // on the same corners (not short of the privacy dots or the ping's
-    // graph): drawn once, here.
+    // A prayer's glow goes round the whole island (the dots, a row and the
+    // ping's graph included), drawn once, here.
+    let since = glow_since(m, st).or_else(|| popup_top(m, st).and_then(|(rest, _)| glow_since(&rest, st)));
+    let Some(since) = since else { return };
     if st.settings.theme == Theme::EdgeLight {
-        let since = glow_since(m, st).or_else(|| popup_top(m, st).and_then(|(rest, _)| glow_since(&rest, st)));
-        if let Some(since) = since {
-            let g = geom(m, st);
-            // A capsule stays one while it morphs or lifts under the pointer.
-            let r = if g.r >= g.h / 2.0 - 1.0 { body.h / 2.0 } else { g.r / collapsed_scale(m, st) };
-            // `draw_glow` sets its bright line a DIP in: a DIP out, it lands
-            // on the ring itself instead of doubling the edge inside it.
-            draw_glow(ui, st, body.inset(-1.0, -1.0), r, since);
-        }
+        // On the ring, on its corners.
+        let g = geom(m, st);
+        // A capsule stays one while it morphs or lifts under the pointer.
+        let r = if g.r >= g.h / 2.0 - 1.0 { body.h / 2.0 } else { g.r / collapsed_scale(m, st) };
+        // `draw_glow` sets its bright line a DIP in: a DIP out, it lands
+        // on the ring itself instead of doubling the edge inside it.
+        draw_glow(ui, st, body.inset(-1.0, -1.0), r, since);
+    } else {
+        draw_glow(ui, st, body, (body.h / 2.0).min(24.0), since);
     }
-}
-
-/// The corners [`draw_glow`] takes round `body` in the other themes.
-fn glow_radius(body: Rect) -> f32 {
-    (body.h / 2.0).min(24.0)
-}
-
-/// The glow round the content `m` draws, in every theme but Edge light
-/// (which glows round the whole island, in [`draw`]).
-fn content_glow(m: &Mode, st: &AppState) -> Option<f64> {
-    if st.settings.theme == Theme::EdgeLight {
-        return None;
-    }
-    glow_since(m, st)
 }
 
 fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
@@ -673,27 +748,26 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
     }
     if let Some(top) = popup_top(m, st) {
         draw_popup_stacked(ui, st, m, top, body);
-        if let Some(since) = content_glow(m, st) {
-            draw_glow(ui, st, body, glow_radius(body), since);
-        }
         return;
     }
-    if crate::pill::draw(ui, st, m, body) {
-        if let Some(since) = content_glow(m, st) {
-            draw_glow(ui, st, body, glow_radius(body), since);
-        }
+    // Rows under what runs take the whole width; what's on its own keeps
+    // clear of the privacy dots.
+    let own = Rect::new(body.x, body.y, body.w - room(), body.h);
+    let stacked = match m {
+        Mode::Activity(Activity::Prayer) => prayer_top(st).is_some(),
+        _ => false,
+    };
+    if !stacked && crate::pill::draw(ui, st, m, own) {
         return;
     }
     match m {
-        Mode::Idle => draw_idle(ui, st, body),
-        Mode::Activity(Activity::Prayer) if prayer_top(st).is_some() => draw_prayer_stacked(ui, st, body),
-        Mode::Activity(a) => draw_activity(ui, st, *a, body),
-        Mode::Hud(_) => draw_hud(ui, st, body),
-        Mode::Notice => draw_notice(ui, st, body),
+        Mode::Idle => draw_idle(ui, st, own),
+        Mode::Activity(Activity::Prayer) if stacked => draw_prayer_stacked(ui, st, body),
+        Mode::Activity(a) => draw_activity(ui, st, *a, own),
+        Mode::Hud(_) => draw_hud(ui, st, own),
+        Mode::Notice if notice_card(st) => draw_notice(ui, st, body),
+        Mode::Notice => draw_notice(ui, st, own),
         Mode::Expanded(_) | Mode::Aside => {}
-    }
-    if let Some(since) = content_glow(m, st) {
-        draw_glow(ui, st, body, glow_radius(body), since);
     }
 }
 
@@ -815,7 +889,8 @@ pub(crate) fn ping_style(col: Color) -> TextStyle {
 
 fn draw_idle(ui: &mut Ui, st: &mut AppState, body: Rect) {
     let cy = body.center().y;
-    match st.settings.idle_style {
+    match crate::idle_row::style(st) {
+        IdleStyle::Clock | IdleStyle::Status if crate::idle_row::on(st) => crate::idle_row::draw(ui, st, body),
         IdleStyle::Clock | IdleStyle::Status => {
             // The Ping add-on's time at the right end; the clock in the rest.
             let body = match net_slot_w(st) {
@@ -1007,9 +1082,9 @@ fn draw_activity(ui: &mut Ui, st: &mut AppState, a: Activity, body: Rect) {
             // moon sits in a slot as wide as OK's, as far in from the left
             // end as OK is from the right, and the words centre between.
             let Some(text) = prayer_line(st) else { return };
-            let col = st.accent;
+            let (moon, col) = prayer_colours(st);
             let slot = Rect::new(body.x + PRAYER_OK_INSET, cy - PRAYER_OK_H / 2.0, PRAYER_OK_W, PRAYER_OK_H);
-            ui.c.icon(Icon::Moon, Rect::from_center(slot.center(), 16.0, 16.0), col);
+            ui.c.icon(Icon::Moon, Rect::from_center(slot.center(), 16.0, 16.0), moon);
             let ts = TextStyle::body().weight(Weight::Semibold).tabular().color(col).center();
             let end = draw_prayer_ok(ui, body);
             let start = slot.right() + 12.0;
@@ -1247,7 +1322,7 @@ fn card_top(st: &AppState) -> Option<(Mode, Geom)> {
         Mode::Activity(Activity::Prayer) => other_activity(st).map_or(Mode::Idle, Mode::Activity),
         r => r,
     };
-    let empty = rest == Mode::Idle && matches!(st.settings.idle_style, IdleStyle::Hidden | IdleStyle::Minimal);
+    let empty = rest == Mode::Idle && matches!(crate::idle_row::style(st), IdleStyle::Hidden | IdleStyle::Minimal);
     (!empty).then(|| (rest, base_geom(&rest, st)))
 }
 
@@ -1274,7 +1349,7 @@ fn draw_prayer_stacked(ui: &mut Ui, st: &mut AppState, body: Rect) {
     let Some((top, g)) = prayer_top(st) else { return };
     draw_mode(ui, st, &top, stacked_top(st, body, g.h));
     let row = Rect::new(body.x + CARD_INSET, body.y + g.h, body.w - 2.0 * CARD_INSET, PRAYER_ROW_H);
-    ui.c.fill_rrect(row, row.h / 2.0, Color::rgba(0.12, 0.12, 0.12, 0.95));
+    fill_row(ui, st.settings.theme, row, row.h / 2.0);
     // The Pill and Diorama themes: their own prayer pill as the row.
     if !(crate::pill::on(st.settings.theme) && crate::pill::live::draw(ui, st, Activity::Prayer, row)) {
         draw_activity(ui, st, Activity::Prayer, row);
@@ -1307,10 +1382,10 @@ fn draw_card_notice(ui: &mut Ui, st: &mut AppState, n: &Notice, body: Rect) {
     }
     let card = Rect::new(body.x + CARD_INSET, body.y + top_h, body.w - 2.0 * CARD_INSET, CARD_H);
     // Nearly opaque, whatever the island's own black (Smoke's lets the
-    // screen through): the message reads over anything behind it. A grey,
-    // so the look repaints it with the text: light glass gets a light card
-    // under its dark ink, not a dark one.
-    ui.c.fill_rrect(card, CARD_R, Color::rgba(0.12, 0.12, 0.12, 0.95));
+    // screen through): the message reads over anything behind it. On black
+    // it is a grey, so the look repaints it with the text: light glass gets
+    // a light card under its dark ink, not a dark one.
+    fill_row(ui, st.settings.theme, card, CARD_R);
     // Who wrote, as their own picture when the toast has one (a round
     // photo, the app's logo then small by its name); else the app's logo,
     // or the notice's own icon on a soft disc until it comes.
@@ -1484,6 +1559,39 @@ pub(crate) fn text_with_dim_width(ui: &mut Ui, text: &str, dim: &str, style: &Te
 mod tests {
     use super::*;
     use crate::state::{LyricsState, LyricsStatus, MediaSession};
+
+    /// WCAG contrast of white at `alpha` over `bg`.
+    fn contrast(alpha: f32, bg: Color) -> f32 {
+        let l = crate::aurora::relative_luminance;
+        let (a, b) = (l(Color::lerp(bg, Color::white(1.0), alpha)), l(bg));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn rows_follow_the_ground_and_words_on_them_stay_readable() {
+        // On black it is the grey it always was.
+        let (black, rim) = row_paint(Theme::Classic, palette::ISLAND);
+        assert_eq!((black, rim), (Color::rgba(0.12, 0.12, 0.12, 0.95), false));
+        // aurora.rs's covers.
+        let covers = [0xFFFFFF, 0xFFFF00, 0x000000, 0x101010, 0xFF0000, 0x00FF00, 0x0000FF, 0xFF00FF, 0x00FFFF].map(Color::hex);
+        for cover in covers {
+            // The flat themes' shade (`app::music::tinted`, 24 %), Aurora's deepest.
+            let flat = Color::lerp(palette::ISLAND, cover, 0.24);
+            for (theme, ground) in [(Theme::Classic, flat), (Theme::Smoke, flat), (Theme::Pill, flat), (Theme::Aurora, crate::aurora::deep((cover, 1.0)))] {
+                let (fill, rim) = row_paint(theme, ground);
+                let seen = Color::lerp(ground, Color::rgba(fill.r, fill.g, fill.b, 1.0), fill.a);
+                assert!(contrast(1.0, seen) >= 6.0 && contrast(0.62, seen) >= 3.6, "{theme:?} {cover:?}: {} {}", contrast(1.0, seen), contrast(0.62, seen));
+                // Lighter than the ground, or, where it may hardly be, rimmed.
+                assert!(crate::aurora::relative_luminance(seen) >= crate::aurora::relative_luminance(ground), "{theme:?} {cover:?}");
+                assert!(rim || contrast_of(seen, ground) >= 1.15, "{theme:?} {cover:?}: {}", contrast_of(seen, ground));
+            }
+        }
+    }
+
+    fn contrast_of(a: Color, b: Color) -> f32 {
+        let l = crate::aurora::relative_luminance;
+        (l(a).max(l(b)) + 0.05) / (l(a).min(l(b)) + 0.05)
+    }
     use poni_core::lrc::parse_lrc;
     use poni_core::settings::Settings;
     use poni_core::store::Store;

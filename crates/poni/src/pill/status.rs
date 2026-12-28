@@ -92,7 +92,7 @@ pub fn geom(st: &AppState) -> Option<Geom> {
 fn estimate(st: &AppState) -> f32 {
     let chars = |s: &str| s.chars().count() as f32 * 7.6;
     let text = chars(&fmt_date_short(&st.local)) + DATE_GAP + chars(&fmt_clock(&st.local, st.settings.use_24h));
-    let right = if st.power.has_battery { PCT_GAP + chars("100%") + BATT_GAP + BATT_W + BATT_END } else { end_inset(H) };
+    let right = if super::idle::battery_state(st).is_some() { PCT_GAP + chars("100%") + BATT_GAP + BATT_W + BATT_END } else { end_inset(H) };
     even(left_w(st, H) + text + 2.0 * CHIP_PAD + right)
 }
 
@@ -145,19 +145,15 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, body: Rect) -> bool {
     // Right: the battery, its nub BATT_END from the end.
     let mut x1 = body.right() - end_inset(body.h);
     let mut right_w = end_inset(H);
-    if st.power.has_battery {
-        let p = st.power;
-        // Plugged in counts as charging, as the Charging pop-up and the
-        // resting clock have it: a full battery on its charger keeps the bolt.
-        let charging = p.charging || p.on_ac;
-        let pct = format!("{}%", p.percent.min(100));
+    if let Some((percent, charging)) = super::idle::battery_state(st) {
+        let pct = format!("{percent}%");
         // Low, the number turns red with the charge (as the clock's badge
         // does): a sliver of red alone is easy to miss.
-        let pct_ts = ts.color(if low(p.percent, charging) { palette::RED } else { PCT });
+        let pct_ts = ts.color(if low(percent, charging) { palette::RED } else { PCT });
         let (pw, _) = ui.c.measure(&pct, &pct_ts, 100.0);
         let bx = snap(ui, body.right() - BATT_END - BATT_W);
         let by = snap(ui, cy - BATT.1 / 2.0);
-        battery(ui, Rect::new(bx, by, BATT.0, BATT.1), p.percent, charging);
+        battery(ui, Rect::new(bx, by, BATT.0, BATT.1), percent, charging);
         let tx = bx - BATT_GAP - pw;
         ui.c.text(&pct, Rect::new(tx, body.y, pw + 2.0, body.h), &pct_ts);
         x1 = tx - PCT_GAP;

@@ -20,6 +20,21 @@ pub enum IdleStyle {
     Status,
 }
 
+/// When the resting island shows the battery (Settings > Island > Island at
+/// rest), in the Clock and Status looks and in Diorama's picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleBattery {
+    /// As each look has it.
+    #[default]
+    On,
+    /// As On, but nothing while it charges or is plugged in.
+    Unplugged,
+    /// Only at 20 % or less while it isn't charging.
+    Low,
+    Off,
+}
+
 /// How the island looks. Pages and live activities work the same in every theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -183,6 +198,13 @@ pub struct Settings {
     pub settings_version: u32,
     pub theme: Theme,
     pub idle_style: IdleStyle,
+    /// What the Clock look shows at rest, and when the battery shows
+    /// (`IdleBattery`).
+    pub idle_battery: IdleBattery,
+    pub idle_time: bool,
+    pub idle_date: bool,
+    /// The next prayer and its time (while Prayer times is on).
+    pub idle_prayer: bool,
     pub use_24h: bool,
     /// Delay before hover expands the island.
     pub hover_delay_ms: u32,
@@ -471,6 +493,10 @@ impl Default for Settings {
             settings_version: SETTINGS_VERSION,
             theme: Theme::Classic,
             idle_style: IdleStyle::Clock,
+            idle_battery: IdleBattery::On,
+            idle_time: true,
+            idle_date: false,
+            idle_prayer: false,
             use_24h: true,
             hover_delay_ms: 220,
             collapse_delay_ms: 0,
@@ -1006,6 +1032,18 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"hidden_tabs":["today","future"]}"#).unwrap();
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.hidden_tabs, ["today", "future"]);
+    }
+
+    #[test]
+    fn what_rests_on_the_island_reads_back_and_old_files_show_the_usual() {
+        let old: Settings = serde_json::from_str(r#"{"idle_style":"eyes"}"#).unwrap();
+        assert_eq!((old.idle_battery, old.idle_time, old.idle_date, old.idle_prayer), (IdleBattery::On, true, false, false));
+        for battery in [IdleBattery::On, IdleBattery::Unplugged, IdleBattery::Low, IdleBattery::Off] {
+            let s = Settings { idle_battery: battery, idle_time: false, idle_date: true, idle_prayer: true, ..Settings::default() };
+            let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert_eq!(back.sanitized(), s);
+        }
+        assert_eq!(serde_json::to_string(&IdleBattery::Unplugged).unwrap(), r#""unplugged""#);
     }
 
     #[test]

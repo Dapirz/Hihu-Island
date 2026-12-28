@@ -158,7 +158,8 @@ pub fn draw_media(ui: &mut Ui, st: &mut AppState, body: Rect) {
     // The progress bar, on the bottom edge in the equalizer's colour.
     if let Some(m) = st.media.as_ref().filter(|m| st.settings.music_progress && m.timeline.has_duration()) {
         let color = st.media_accent();
-        let track = Rect::new(body.x + BAR_INSET, body.bottom() - BAR_H, (body.w - 2.0 * BAR_INSET).max(0.0), BAR_H);
+        // As far in from each end of the island, the privacy dots' too.
+        let track = Rect::new(body.x + BAR_INSET, body.bottom() - BAR_H, (body.w + activities::room() - 2.0 * BAR_INSET).max(0.0), BAR_H);
         ui.c.fill_rrect(track, BAR_H / 2.0, color.with_alpha(0.22));
         let done = m.timeline.progress_at(st.now).clamp(0.0, 1.0);
         if done > 0.0 {

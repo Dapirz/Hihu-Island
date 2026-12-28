@@ -241,13 +241,11 @@ fn clock(st: &AppState) -> Option<Clock> {
 /// Beside the time, as Classic's clock has it: a bolt while the battery
 /// charges, the battery in red at 20 % or less.
 fn badge(st: &AppState) -> Option<Badge> {
-    let p = &st.power;
-    if !p.has_battery || !timed(st) {
-        None
-    } else if p.charging {
+    let (percent, _) = super::idle::battery_state(st).filter(|_| timed(st))?;
+    if st.power.charging {
         Some(Badge::Charging)
-    } else if p.percent <= 20 {
-        Some(Badge::Low(p.percent))
+    } else if percent <= 20 {
+        Some(Badge::Low(percent))
     } else {
         None
     }

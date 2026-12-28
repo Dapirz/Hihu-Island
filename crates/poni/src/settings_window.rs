@@ -29,7 +29,7 @@ use crate::state::AppState;
 use crate::ui::{wid, wid_n, CursorKind, Hit, Input, MouseButton, PillStyle, Ui, PILL_SMALL};
 use crate::version::VERSION;
 use poni_core::geom::{palette, Color, Point, Rect};
-use poni_core::settings::{IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Theme};
+use poni_core::settings::{IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Theme};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -294,6 +294,10 @@ pub enum Key {
     ShowInCapture,
     Clock24,
     IdleLook,
+    IdleTime,
+    IdleDate,
+    IdlePrayer,
+    IdleBattery,
     SmokeOpacity,
     HoverDelay,
     MakeWay,
@@ -433,6 +437,8 @@ pub enum Act {
 
 /// How long the pointer rests on the island before it opens (ms).
 const HOVER: [(u32, &str); 3] = [(120, "Quick"), (220, "Normal"), (450, "Slow")];
+/// When the resting island shows the battery.
+const IDLE_BATTERY: [(IdleBattery, &str); 4] = [(IdleBattery::On, "On"), (IdleBattery::Unplugged, "Unplugged"), (IdleBattery::Low, "When low"), (IdleBattery::Off, "Off")];
 /// How long it stays open after the pointer leaves (ms).
 const CLOSE: [(u32, &str); 3] = [(0, "At once"), (400, "Short"), (1000, "Long")];
 const DISPLAYS: [(MonitorChoice, &str); 2] = [(MonitorChoice::Primary, "Main display"), (MonitorChoice::Cursor, "Under the pointer")];
@@ -521,6 +527,29 @@ pub(crate) fn offset_text(ms: i32) -> String {
     }
 }
 
+/// The "Island at rest" rows: the idle look, then only what that look can
+/// show.
+fn at_rest(st: &AppState) -> Vec<Item> {
+    let s = &st.settings;
+    let looks = status::looks(s.theme);
+    let look_names = looks.iter().map(|l| idle_name(*l)).collect();
+    let shown = status::shown(s.theme, s.idle_style);
+    let mut rows = vec![item(Key::IdleLook, "Idle look", Some("What the closed island shows while idle"), Ctl::Choice(look_names, looks.iter().position(|l| *l == shown)))];
+    // Diorama's picture has its own time; only its battery is a choice.
+    let diorama = s.theme == Theme::Diorama;
+    if shown == IdleStyle::Clock && !diorama {
+        rows.push(switch(Key::IdleTime, "Time", Some("The time on the idle island"), s.idle_time));
+        rows.push(switch(Key::IdleDate, "Date", Some("Today's date on the idle island, like Mon 28 Dec"), s.idle_date));
+        if st.prayer_on() {
+            rows.push(switch(Key::IdlePrayer, "Next prayer", Some("The next prayer and its time on the idle island"), s.idle_prayer));
+        }
+    }
+    if st.power.has_battery && matches!(shown, IdleStyle::Clock | IdleStyle::Status) {
+        rows.push(item(Key::IdleBattery, "Battery", Some("When the idle island shows it"), Ctl::Choice(names(&IDLE_BATTERY), chosen(&IDLE_BATTERY, s.idle_battery))));
+    }
+    rows
+}
+
 /// What `section` shows for `st`.
 pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
     let s = &st.settings;
@@ -534,18 +563,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             ];
             vec![Block::Version, Block::Group(None, rows)]
         }
-        Section::Appearance => {
-            let looks = status::looks(s.theme);
-            let look_names = looks.iter().map(|l| idle_name(*l)).collect();
-            let shown = status::shown(s.theme, s.idle_style);
-            vec![
-                Block::Themes,
-                Block::Group(
-                    Some("Island at rest"),
-                    vec![item(Key::IdleLook, "Idle look", Some("What the closed island shows"), Ctl::Choice(look_names, looks.iter().position(|l| *l == shown)))],
-                ),
-            ]
-        }
+        Section::Appearance => vec![Block::Themes],
         Section::Island => {
             let mut shows = vec![item(Key::Display, "Display", Some("The screen the island hangs on"), Ctl::Choice(names(&DISPLAYS), chosen(&DISPLAYS, s.monitor)))];
             shows.push(item(Key::Position, "Position", Some("Across the top edge; 50 % is the middle"), Ctl::Stepper(position_text(s.island_x))));
@@ -561,6 +579,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             let smoke = (s.theme == Theme::Smoke)
                 .then(|| item(Key::SmokeOpacity, "Transparency", Some("How dark Smoke's black is when closed"), Ctl::Choice(names(&SMOKE_OPACITY), chosen(&SMOKE_OPACITY, s.smoke_opacity_pct))));
             vec![
+                Block::Group(Some("Island at rest"), at_rest(st)),
                 Block::Group(
                     Some("Opening and closing"),
                     [item(Key::OpenOn, "Opens on", Some("The pointer resting on it, or a click"), Ctl::Choice(names(&OPEN_ON), chosen(&OPEN_ON, s.open_on_click)))]
@@ -858,6 +877,13 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
                 _ => return,
             }
         }
+        Key::IdleTime => s.idle_time = !s.idle_time,
+        Key::IdleDate => s.idle_date = !s.idle_date,
+        Key::IdlePrayer => s.idle_prayer = !s.idle_prayer,
+        Key::IdleBattery => match act {
+            Act::Pick(i) if i < IDLE_BATTERY.len() => s.idle_battery = IDLE_BATTERY[i].0,
+            _ => return,
+        },
         Key::MakeWay => s.make_way = !s.make_way,
         Key::HoverDelay => match act {
             Act::Pick(i) if i < HOVER.len() => s.hover_delay_ms = HOVER[i].0,
@@ -2377,6 +2403,8 @@ mod tests {
     #[test]
     fn every_setting_the_window_has_saves_through_the_app() {
         let mut st = state();
+        // For the idle island's battery row.
+        st.power.has_battery = true;
         for s in Section::ALL {
             for it in rows(s, &st) {
                 st.cmds.clear();
@@ -2557,7 +2585,7 @@ mod tests {
     #[test]
     fn idle_looks_follow_the_theme() {
         let mut st = state();
-        let looks = |st: &AppState| match row(Section::Appearance, st, Key::IdleLook).map(|i| i.ctl) {
+        let looks = |st: &AppState| match row(Section::Island, st, Key::IdleLook).map(|i| i.ctl) {
             Some(Ctl::Choice(names, _)) => names,
             _ => Vec::new(),
         };
@@ -2570,9 +2598,9 @@ mod tests {
         st.settings.theme = Theme::Diorama;
         st.settings.idle_style = IdleStyle::Status;
         assert_eq!(looks(&st), ["Clock", "Minimal", "Hidden"]);
-        assert_eq!(row(Section::Appearance, &st, Key::IdleLook).map(|i| i.ctl), Some(Ctl::Choice(looks(&st), Some(0))));
+        assert_eq!(row(Section::Island, &st, Key::IdleLook).map(|i| i.ctl), Some(Ctl::Choice(looks(&st), Some(0))));
         st.settings.idle_style = IdleStyle::Eyes;
-        assert_eq!(row(Section::Appearance, &st, Key::IdleLook).map(|i| i.ctl), Some(Ctl::Choice(looks(&st), Some(1))));
+        assert_eq!(row(Section::Island, &st, Key::IdleLook).map(|i| i.ctl), Some(Ctl::Choice(looks(&st), Some(1))));
         // A pick there is one of its three.
         apply(&mut st, Key::IdleLook, Act::Pick(2));
         assert_eq!(st.settings.idle_style, IdleStyle::Hidden);
@@ -2635,15 +2663,41 @@ mod tests {
     }
 
     #[test]
-    fn every_theme_card_shows_without_scrolling() {
+    fn appearance_fits_without_scrolling() {
         let mut st = state();
         for (theme, _, _) in THEMES {
             st.settings.theme = theme;
             let blocks = blocks(Section::Appearance, &st);
-            // The cards come first; the group under them scrolls into view.
-            assert!(matches!(blocks[0], Block::Themes), "{theme:?}");
+            assert_eq!(blocks, vec![Block::Themes], "{theme:?}");
             // What the card shows under its title.
             assert!(block_h(&st, &blocks[0]) <= CARD_H - CONTENT_Y - 1.0, "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn what_rests_on_the_island_is_offered_only_where_it_applies() {
+        let mut st = state();
+        let keys = |st: &AppState| match &blocks(Section::Island, st)[0] {
+            Block::Group(Some("Island at rest"), items) => items.iter().map(|i| i.key).collect::<Vec<_>>(),
+            b => panic!("{b:?}"),
+        };
+        // No battery, Prayer times off.
+        assert_eq!(keys(&st), [Key::IdleLook, Key::IdleTime, Key::IdleDate]);
+        st.power.has_battery = true;
+        st.addons.insert(poni_core::addons::PRAYER_TIMES.id, poni_core::addons::Status::Ready);
+        st.prayer.places = Some(std::sync::Arc::new(poni_core::prayer::PlaceList::parse(r#"{"places":[]}"#).unwrap()));
+        assert_eq!(keys(&st), [Key::IdleLook, Key::IdleTime, Key::IdleDate, Key::IdlePrayer, Key::IdleBattery]);
+        st.settings.theme = Theme::Diorama;
+        assert_eq!(keys(&st), [Key::IdleLook, Key::IdleBattery]);
+        st.settings.idle_style = IdleStyle::Minimal;
+        assert_eq!(keys(&st), [Key::IdleLook]);
+        st.settings.theme = Theme::Pill;
+        st.settings.idle_style = IdleStyle::Status;
+        assert_eq!(keys(&st), [Key::IdleLook, Key::IdleBattery]);
+        for query in ["battery", "date", "idle"] {
+            st.settings.idle_style = IdleStyle::Clock;
+            let found = search(&st, query);
+            assert!(found.iter().any(|b| matches!(b, Block::Group(Some("Island"), items) if !items.is_empty())), "{query}: {found:?}");
         }
     }
 

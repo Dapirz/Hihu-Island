@@ -2016,10 +2016,12 @@ impl<'a> Canvas<'a> {
 
     /// Edge light's ring along the rounded rectangle `line`: the `track` all
     /// the way round, and over it `color` from the top centre clockwise as
-    /// far as `share` of its length (to about half a pixel), with flat ends.
+    /// far as `share` of its length (to an eighth of a pixel), with flat ends.
     /// The two outlines are kept until they change.
     pub fn edge_ring(&mut self, line: Rect, radius: f32, width: f32, share: f32, track: Color, color: Color) {
-        let steps = (crate::edge::perimeter(line, radius) * self.scale() * 2.0).round().max(1.0);
+        // Eighths of a pixel: a slow ring moves evenly. (The track is all of
+        // them, so it is built again only when the outline changes.)
+        let steps = (crate::edge::perimeter(line, radius) * self.scale() * 8.0).round().max(1.0);
         let part = (share.clamp(0.0, 1.0) * steps).round();
         for (slot, (part, c)) in [(steps, track), (part, color)].into_iter().enumerate() {
             if part <= 0.0 || c.a <= 0.0 {

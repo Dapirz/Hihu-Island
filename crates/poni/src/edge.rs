@@ -11,9 +11,11 @@
 //!
 //! The ring follows what it shows exactly; only a jump (another source, a
 //! seek, a new song, a change of colour) eases over [`EASE_S`]. It takes no
-//! timer and no frames of its own: it is drawn with whatever frames the island
-//! already draws, and asks for a single wake ([`next_wake`]) only while a
-//! song moves it and nothing else is drawing.
+//! timer of its own: it is drawn with whatever frames the island already
+//! draws, and asks for a single wake ([`next_wake`]) only while a song moves
+//! it and nothing else is drawing. On an open page the song keeps the frame
+//! clock near 30 a second instead ([`clock`]): a tall card's ring is long, and
+//! a once-a-second step on it jumped 10 to 15 pixels.
 
 use crate::activities::{self, Activity, Mode};
 use crate::gfx::Canvas;
@@ -251,11 +253,23 @@ impl Ring {
 /// while nothing else draws it (the bars stand on battery saver): at most once
 /// a second. `perimeter_px` is the ring's length in pixels.
 pub fn next_wake(target: &Target, perimeter_px: f32, now: f64) -> Option<f64> {
-    if !matches!(target.source, Source::Song(_)) || target.rate <= 0.0 || target.share >= 1.0 || perimeter_px <= 0.0 {
+    if !moves(target) || perimeter_px <= 0.0 {
         return None;
     }
     let per_px = f64::from(1.0 / (target.rate * perimeter_px));
     Some(now + per_px.max(1.0))
+}
+
+/// Whether an open page keeps the ambient frame clock running for the ring:
+/// a playing song that hasn't reached its end. The closed island has its own
+/// frames (or [`next_wake`]), and battery saver keeps the once-a-second wake.
+pub fn clock(target: &Target, open: bool, saver: bool) -> bool {
+    open && !saver && moves(target)
+}
+
+/// A song still on its way round.
+fn moves(target: &Target) -> bool {
+    matches!(target.source, Source::Song(_)) && target.rate > 0.0 && target.share < 1.0
 }
 
 /// Whether a body this tall holds a ring.
@@ -637,6 +651,20 @@ mod tests {
         ring.step(Target { source: Source::Song(1), share: 0.5, color, rate: 0.0 }, 1.0, 0.016);
         ring.step(Target::NOTHING, 1.016, 0.05);
         assert_eq!(ring.shown().unwrap().color, color);
+    }
+
+    #[test]
+    fn only_a_playing_song_on_an_open_page_keeps_the_clock() {
+        let song = target(&Mode::Expanded(crate::pages::PageKind::Settings), &song_state(true, 200.0));
+        assert!(clock(&song, true, false));
+        assert!(!clock(&song, false, false), "closed");
+        assert!(!clock(&song, true, true), "battery saver");
+        assert!(!clock(&Target { share: 1.0, ..song }, true, false), "over");
+        let paused = target(&Mode::Expanded(crate::pages::PageKind::Settings), &song_state(false, 200.0));
+        assert!(!clock(&paused, true, false), "paused");
+        assert!(!clock(&Target::NOTHING, true, false));
+        let level = Target { source: Source::Volume, share: 0.5, color: LEVEL, rate: 0.0 };
+        assert!(!clock(&level, true, false));
     }
 
     #[test]

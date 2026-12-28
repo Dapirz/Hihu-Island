@@ -239,7 +239,7 @@ pub(crate) fn moon(ui: &mut Ui, c: Point, d: f32, col: Color) {
 
 fn draw_prayer(ui: &mut Ui, st: &AppState, body: Rect) {
     let Some(prayer) = prayer_word(st) else { return };
-    let col = st.accent;
+    let (moon_col, col) = crate::activities::prayer_colours(st);
     let ts = prayer_style(col);
     let (slot, _) = ui.c.measure(&prayer_slot_text(prayer), &ts, 400.0);
     let w = (GLYPH_INSET + MOON + MOON_GAP + slot + PRAYER_OK_ROOM).ceil();
@@ -251,7 +251,7 @@ fn draw_prayer(ui: &mut Ui, st: &AppState, body: Rect) {
     let end = draw_prayer_ok(ui, body);
     let content = MOON + MOON_GAP + tw;
     let x0 = ((body.x + GLYPH_INSET + end) / 2.0 - content / 2.0).max(body.x + GLYPH_INSET);
-    moon(ui, Point::new(x0 + MOON / 2.0, body.center().y), MOON, col);
+    moon(ui, Point::new(x0 + MOON / 2.0, body.center().y), MOON, moon_col);
     ui.c.text(&text, Rect::new(x0 + MOON + MOON_GAP, body.y, tw + 2.0, body.h), &ts);
 }
 
