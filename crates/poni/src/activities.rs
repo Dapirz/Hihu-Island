@@ -1696,6 +1696,38 @@ mod tests {
     }
 
     #[test]
+    fn karaoke_asks_for_no_frames_or_wakes_of_its_own() {
+        use poni_core::settings::Theme;
+        let lrc = "[00:10.00]Paper lanterns on the line\n[00:30.00]Count the windows one by one\n";
+        let modes = [Mode::Activity(Activity::Media), Mode::Activity(Activity::MediaTimer), Mode::Idle];
+        // Playing, paused and on battery saver, in the themes with their own music island.
+        for theme in [Theme::Classic, Theme::Pill, Theme::Diorama, Theme::EdgeLight] {
+            for (playing_now, saver) in [(true, false), (false, false), (true, true)] {
+                let mut st = playing(Some(lrc));
+                st.settings.theme = theme;
+                st.power.saver = saver;
+                if !playing_now {
+                    st.media.as_mut().unwrap().timeline = Timeline::new(12.0, 200.0, 0.0, false);
+                    st.media_paused_at = Some(0.0);
+                }
+                st.now = 0.1;
+                let pacing = |st: &mut AppState, on: bool| {
+                    st.settings.lyrics_karaoke = on;
+                    modes.map(|m| (is_live(&m, st), next_wake(&m, st)))
+                };
+                assert_eq!(pacing(&mut st, true), pacing(&mut st, false), "{theme:?}, playing {playing_now}, saver {saver}");
+                // Where the line fills, the bars' frames are running already.
+                st.settings.lyrics_karaoke = true;
+                if playing_now && crate::pill::lyric::fill_colour(&st, false).is_some() {
+                    assert!(is_live(&modes[0], &st), "{theme:?}");
+                }
+                // Battery saver: no fill at all.
+                assert_eq!(crate::pill::lyric::fill_colour(&st, false).is_some(), !saver);
+            }
+        }
+    }
+
+    #[test]
     fn music_with_the_timer_draws_no_frames_but_wakes_for_a_peek() {
         let mut st = playing(None);
         let m = Mode::Activity(Activity::MediaTimer);

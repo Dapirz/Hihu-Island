@@ -30,8 +30,15 @@
 //! middle on its own. Readings run longer than their lines, so the pill
 //! takes the wider of the two. Switching readings off
 //! (`lyrics_pronunciation`) gives the pill back its one row.
+//!
+//! Karaoke (`lyrics_karaoke`): the line fills with the cover's colour as it
+//! is sung (`poni_core::karaoke`), its reading in step. The fill asks for no
+//! frames and no wakes: it moves on the equalizer's, which run whenever a
+//! song plays, save on battery saver, where the line stays whole.
 
 use crate::gfx::{Canvas, TextStyle, Weight};
+use poni_core::geom::Color;
+use poni_core::karaoke;
 use crate::state::{AppState, LyricsStatus};
 use crate::ui::Ui;
 use poni_core::geom::{palette, Point, Rect};
@@ -97,6 +104,12 @@ const READING_ALPHA: f32 = 0.78;
 /// dims the text while paused.
 pub fn draw(ui: &mut Ui, st: &AppState, area: Rect) -> Option<f32> {
     with_state(|s| s.draw(ui, st, area)).flatten()
+}
+
+/// The colour the sung part of a line takes, when lines fill at all: Karaoke
+/// on and not on battery saver. `light`: the look is a light one.
+pub(crate) fn fill_colour(st: &AppState, light: bool) -> Option<Color> {
+    (st.settings.lyrics_karaoke && !st.power.saver).then(|| karaoke::colour(st.media.as_ref().and_then(|m| m.art_color), light))
 }
 
 /// The next line to be sung and when it starts (app clock), while the
@@ -245,6 +258,8 @@ struct Pick {
     line: Option<usize>,
     /// When that line became current (app clock).
     started: f64,
+    /// Where the song is now (lyric seconds, the lead aside).
+    t: f64,
     /// When the pill changes next on its own (app clock): the next line or
     /// break, or the end of a pause's hold.
     wake: Option<f64>,
@@ -266,6 +281,8 @@ struct Follow {
     /// Counts the lyrics followed, so a line from other lyrics never fades
     /// out over the new ones.
     generation: u32,
+    /// Keeps the karaoke fill from stepping back.
+    hold: karaoke::Hold,
 }
 
 fn line_bits(l: Option<&LyricLine>) -> u64 {
@@ -317,7 +334,7 @@ impl Follow {
             Some(end) => spot.line.map(|_| end),
             None => spot.next.map(|n| at + (n - t).max(0.0) / rate + WAKE_PAD_S),
         };
-        Some(Pick { line: spot.line, started: self.started, wake })
+        Some(Pick { line: spot.line, started: self.started, t: t - LYRIC_LEAD_S, wake })
     }
 }
 
@@ -356,6 +373,9 @@ struct Shown {
     /// The width of the slot it was last drawn in: a line that leaves keeps
     /// its layout while the pill takes the next line's size.
     slot_w: f32,
+    /// How much of it is sung (Karaoke), and of the one leaving.
+    share: f32,
+    leaving_share: f32,
     /// The line it replaced, with its reading (and its slot's width), rising
     /// away while this one comes in.
     leaving: Option<(String, Option<String>, f32)>,
@@ -421,9 +441,11 @@ impl State {
                 s
             }
             old => {
-                let leaving = old.filter(|s| on_screen && s.generation == generation).map(|s| (s.text, s.reading, s.slot_w));
+                let old = old.filter(|s| on_screen && s.generation == generation);
+                let leaving_share = old.as_ref().map_or(0.0, |s| s.share);
+                let leaving = old.map(|s| (s.text, s.reading, s.slot_w));
                 let since = if leaving.is_some() { now } else { f64::NEG_INFINITY };
-                Shown { line: i, text: text.to_string(), reading: reading(), sig, generation, slot_w: 0.0, leaving, since }
+                Shown { line: i, text: text.to_string(), reading: reading(), sig, generation, slot_w: 0.0, share: 0.0, leaving_share, leaving, since }
             }
         };
         self.shown.insert(shown)
@@ -437,6 +459,15 @@ impl State {
             self.shown = None;
             return None;
         };
+        let colour = fill_colour(st, ui.c.look().light);
+        let share = match (colour, pick, st.lyrics.lyrics.as_ref()) {
+            (Some(_), Some(p), Some(l)) => {
+                let t = self.follow.hold.at(u64::from(self.follow.generation) << 32 | i as u64, p.t);
+                let start = l.lines.get(i).map_or(0.0, |x| x.time_s);
+                karaoke::sung(t, start, l.lines.get(i + 1).map(|x| x.time_s), text)
+            }
+            _ => 0.0,
+        };
         let shown = self.show(now, on_screen, i, text, reading_sig(st, i), || reading_at(st, i));
         let line_style = style(&st.settings);
         let line_w = ui.c.measure(&shown.text, &line_style, 10_000.0).0;
@@ -447,12 +478,14 @@ impl State {
         }
         let area = area.inset(-SLACK, 0.0);
         shown.slot_w = area.w;
+        shown.share = share;
+        let fill = colour.map(|c| (c, share));
         // On battery saver a change is a plain swap: one frame a line, not a
         // fade's worth (the change repeats all song long).
         let k = if st.power.saver { 1.0 } else { ((now - shown.since) / FADE_S) as f32 };
         if k >= 1.0 {
             shown.leaving = None;
-            words(ui.c, &line_style, &shown.text, shown.reading.as_deref(), area);
+            words(ui.c, &line_style, &shown.text, shown.reading.as_deref(), area, fill);
             return Some(w);
         }
         // Moving lines glide between pixels; at rest they sit on whole pixels.
@@ -461,9 +494,10 @@ impl State {
         let ((come_a, come_dy), (gone_a, gone_dy)) = fade(k);
         if let Some((old, old_reading, w)) = shown.leaving.as_ref().filter(|_| gone_a > 0.0) {
             let r = Rect::from_center(area.center(), *w, area.h).offset(0.0, gone_dy);
-            ui.c.with_alpha(gone_a, |c| words(c, &line_style, old, old_reading.as_deref(), r));
+            let fill = colour.map(|c| (c, shown.leaving_share));
+            ui.c.with_alpha(gone_a, |c| words(c, &line_style, old, old_reading.as_deref(), r, fill));
         }
-        ui.c.with_alpha(come_a, |c| words(c, &line_style, &shown.text, shown.reading.as_deref(), area.offset(0.0, come_dy)));
+        ui.c.with_alpha(come_a, |c| words(c, &line_style, &shown.text, shown.reading.as_deref(), area.offset(0.0, come_dy), fill));
         ui.c.set_text_snap(snap);
         Some(w)
     }
@@ -480,12 +514,20 @@ fn rows(area: Rect, reading: bool) -> (Rect, Option<Rect>) {
     (line, Some(Rect::from_center(Point::new(c.x, c.y + READING_DY), area.w, READING_BOX)))
 }
 
-/// A line centred in `area`, with its reading under it when it has one.
-fn words(c: &mut Canvas, style: &TextStyle, text: &str, reading: Option<&str>, area: Rect) {
+/// The part of a filling line not sung yet is this white.
+pub(crate) const UNSUNG: f32 = 0.6;
+
+/// A line centred in `area`, with its reading under it when it has one;
+/// `fill`: the sung colour and how much of them is sung (Karaoke).
+fn words(c: &mut Canvas, style: &TextStyle, text: &str, reading: Option<&str>, area: Rect, fill: Option<(Color, f32)>) {
     let (line, under) = rows(area, reading.is_some());
-    c.text(text, line, &style.center().color(palette::TEXT));
+    let mut put = |text: &str, r: Rect, st: TextStyle, alpha: f32| match fill {
+        Some((sung, share)) => c.text_filled(text, r, &st.color(Color::white(UNSUNG * alpha)), sung.mul_alpha(alpha), share),
+        None => c.text(text, r, &st.color(palette::TEXT.mul_alpha(alpha))),
+    };
+    put(text, line, style.center(), 1.0);
     if let (Some(reading), Some(under)) = (reading, under) {
-        c.text(reading, under, &reading_style().center().color(palette::TEXT.mul_alpha(READING_ALPHA)));
+        put(reading, under, reading_style().center(), READING_ALPHA);
     }
 }
 

@@ -543,6 +543,10 @@ enum Scene {
     ClipPicturesEnd,
     /// ...and with nothing copied yet.
     ClipEmpty,
+    /// Karaoke halfway through a Japanese line with readings: on the closed
+    /// island, and on the Music page where the line wraps.
+    KaraokeClosed,
+    KaraokePage,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -608,7 +612,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 93] = [
+const SCENES: [Scene; 95] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -734,6 +738,9 @@ const SCENES: [Scene; 93] = [
     Scene::TextCopiedHud,
     Scene::ColourCopiedHud,
     Scene::NoReaderHud,
+    // Karaoke's fill through a line and its readings.
+    Scene::KaraokeClosed,
+    Scene::KaraokePage,
 ];
 
 impl Scene {
@@ -756,6 +763,8 @@ impl Scene {
             Scene::ClipPictures => "page-clipboard-pictures".into(),
             Scene::ClipPicturesEnd => "page-clipboard-pictures-end".into(),
             Scene::ClipEmpty => "page-clipboard-empty".into(),
+            Scene::KaraokeClosed => "media-karaoke-reading".into(),
+            Scene::KaraokePage => "page-media-karaoke".into(),
             Scene::Page(p) => format!("page-{}", p.key()),
             Scene::ShelfDrop => "page-shelf-drop".into(),
             Scene::ShelfEmpty => "page-shelf-empty".into(),
@@ -849,6 +858,7 @@ impl Scene {
             Scene::TaskDuePicker => Some(PageKind::Tasks),
             Scene::TodayRepeat => Some(PageKind::Today),
             Scene::ClipPictures | Scene::ClipPicturesEnd | Scene::ClipEmpty => Some(PageKind::Clipboard),
+            Scene::KaraokePage => Some(PageKind::Media),
             _ => None,
         }
     }
@@ -859,7 +869,7 @@ impl Scene {
     }
 
     fn media_playing(self) -> bool {
-        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic | Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot) || self.expanded()
+        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic | Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot | Scene::KaraokeClosed) || self.expanded()
     }
 
     /// The island is off the middle of the screen.
@@ -2240,6 +2250,8 @@ impl SelfTest {
 
         if scene.media_playing() {
             let pos = if matches!(scene, Scene::MediaLyric | Scene::AsideLyric | Scene::PrayerOk | Scene::MessageOverMusic | Scene::BrowserMusic) { self.lyric_pos } else { TRACK_POS_S };
+            let karaoke = matches!(scene, Scene::KaraokeClosed | Scene::KaraokePage);
+            let pos = if karaoke { KARAOKE_POS_S } else { pos };
             let timeline = Timeline::new(pos, TRACK_LEN_S, now, true);
             match st.media.as_mut() {
                 Some(m) if m.track_key == self.track_key => m.timeline = timeline,
@@ -2251,8 +2263,11 @@ impl SelfTest {
                 m.app_id = id.into();
                 m.app_name = name.into();
             }
-            if st.lyrics.track_key != self.track_key || st.lyrics.status != LyricsStatus::Found {
+            if st.lyrics.track_key != self.track_key || st.lyrics.status != LyricsStatus::Found || st.lyrics.content != self.lyrics.content {
                 st.lyrics = self.lyrics.clone();
+            }
+            if karaoke {
+                st.lyrics = karaoke_lyrics(&self.track_key);
             }
         } else {
             st.media = None;
@@ -2894,8 +2909,14 @@ impl SelfTest {
             let page = app.st.page;
             checks.push(check("page", page == want, format!("showing '{}', expected '{}'", page.key(), want.key())));
         }
-        if scene == Scene::MediaLyric {
+        if matches!(scene, Scene::MediaLyric | Scene::KaraokeClosed) {
             checks.push(lyric_line_check(&app.st));
+        }
+        if matches!(scene, Scene::KaraokeClosed | Scene::KaraokePage) {
+            let lines = app.st.lyrics.lyrics.as_ref().map(|l| &l.lines[..]).unwrap_or_default();
+            let at = lines.iter().rposition(|l| l.time_s <= KARAOKE_POS_S);
+            let share = at.map_or(0.0, |i| poni_core::karaoke::sung(KARAOKE_POS_S, lines[i].time_s, lines.get(i + 1).map(|n| n.time_s), &lines[i].text));
+            checks.push(check("karaoke-mid-line", app.st.settings.lyrics_karaoke && (0.2..0.8).contains(&share), format!("{share:.2} of the line sung")));
         }
         if scene == Scene::BrowserMusic {
             // No line from a browser; the two-row themes rest in one short row.
@@ -3278,6 +3299,26 @@ impl SelfTest {
 
 /// The Clipboard page's scenes: three made-up pictures between copied words,
 /// their thumbnails drawn here (no files). The history is empty elsewhere.
+/// Where the karaoke scenes hold the song: halfway through the line at 60 s.
+const KARAOKE_POS_S: f64 = 62.6;
+
+/// The Japanese sample with readings written by hand, so the karaoke scenes
+/// show them on any PC.
+fn karaoke_lyrics(track_key: &str) -> LyricsState {
+    let lyrics = parse_lrc(LYRICS_JA);
+    let pieces = |parts: &[(&str, &str)]| parts.iter().map(|(text, roman)| poni_core::romanize::Ruby { text: (*text).into(), roman: (*roman).into() }).collect::<Vec<_>>();
+    let ruby = lyrics
+        .lines
+        .iter()
+        .map(|l| match l.time_s as u32 {
+            60 => pieces(&[("紙の舟よ、", "kami no fune yo,"), ("言えなかった", "ienakatta"), ("言葉を", "kotoba wo"), ("運んで", "hakonde")]),
+            65 => pieces(&[("灰色の", "haiiro no"), ("海を", "umi wo"), ("こえて", "koete"), ("湾の", "wan no"), ("向こうへ", "mukou e")]),
+            _ => Vec::new(),
+        })
+        .collect();
+    LyricsState { track_key: track_key.to_string(), status: LyricsStatus::Found, lyrics: Some(lyrics), source: "Sample".into(), ruby, content: 2, ..Default::default() }
+}
+
 fn seed_clipboard(st: &mut AppState, scene: Scene) {
     st.ui.clip_flash = None;
     st.ui.clip_scroll = if scene == Scene::ClipPicturesEnd { 1000.0 } else { 0.0 };

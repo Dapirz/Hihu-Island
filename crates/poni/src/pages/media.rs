@@ -27,6 +27,8 @@ use crate::ui::{wid, wid_n, Ui, WidgetId};
 use poni_core::addons;
 use poni_core::datetime::fmt_duration;
 use poni_core::geom::{lerp, palette, Color, Point, Rect};
+use poni_core::karaoke;
+use crate::pill::lyric::{fill_colour, UNSUNG};
 use poni_core::lrc::Lyrics;
 use poni_core::romanize::Ruby;
 use poni_core::timeline::LyricClock;
@@ -173,6 +175,8 @@ pub(crate) struct Anim {
     credit_k: f32,
     /// Steady playback clock for synced lyrics (eases over jumpy reports).
     pub(crate) clock: LyricClock,
+    /// Keeps the karaoke fill from stepping back.
+    hold: karaoke::Hold,
     /// Identity of the lyrics shown last frame (track, synced, shape).
     sig: Option<Sig>,
     /// Column width and DPI scale the measurements below were made at.
@@ -463,7 +467,8 @@ fn draw_session(ui: &mut Ui, st: &mut AppState, area: Rect, a: &mut Anim, fr: &F
         // A Japanese song whose kanji went unread: the readings add-on coming
         // in (the app switched it on), or offered after a switch-off by hand.
         let offer = if pronounce && st.lyrics.wants_ja_readings { addons::ja_offer(st.addon(addons::JAPANESE_READINGS.id)) } else { None };
-        let ctx = LyricsCtx { now, pos: lyric_pos, lead: shift, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer, device_ms: device_offset(st) };
+        let karaoke = fill_colour(st, ui.c.look().light).filter(|_| has_dur);
+        let ctx = LyricsCtx { now, pos: lyric_pos, lead: shift, live: playing && has_dur, can_seek: m.can_seek, scale, track_key: &m.track_key, pronounce, offer, device_ms: device_offset(st), karaoke };
         let out = draw_lyrics(ui, &st.lyrics, &mut st.ui, col, a, fr, &ctx, &mut acts);
         anim |= out.animating;
         synced_shown = out.synced;
@@ -652,6 +657,8 @@ pub(crate) struct LyricsCtx<'a> {
     pub(crate) offer: Option<(String, bool)>,
     /// The audio output's own lyrics shift (`device_offset`).
     pub(crate) device_ms: Option<i32>,
+    /// Karaoke's sung colour, when the current line fills.
+    pub(crate) karaoke: Option<Color>,
 }
 
 #[derive(Default)]
@@ -714,6 +721,7 @@ pub(crate) fn draw_lyrics(
     if fresh {
         a.set_sig(ctx.track_key, shown);
         a.clock.reset();
+        a.hold = Default::default();
         a.sizes.clear();
         a.rubies.clear();
         a.lyric_vel = 0.0;
@@ -983,16 +991,32 @@ fn measure_ruby(ui: &mut Ui, a: &mut Anim, row: usize, size: f32, pieces: &[Ruby
 }
 
 /// Draw a pronounced line measured by [`measure_ruby`] with its top left at
-/// (`x`, `y`): each piece in lyric type, its reading small under it.
-fn draw_ruby(ui: &mut Ui, a: &Anim, row: usize, size: f32, x: f32, y: f32, alpha: f32) {
+/// (`x`, `y`) in `ink`: each piece in lyric type, its reading small under
+/// it. `fill` (Karaoke): the sung colour and how much of the line is sung; it
+/// fills piece by piece, each reading in step with its piece.
+#[allow(clippy::too_many_arguments)]
+fn draw_ruby(ui: &mut Ui, a: &Anim, row: usize, size: f32, x: f32, y: f32, ink: Color, fill: Option<(Color, f32)>) {
     let Some(lay) = a.rubies.get(&(row, (size * 4.0).round() as u16)) else { return };
-    let ps = piece_style(size).color(Color::white(alpha));
-    let rs = roman_style(size).color(Color::white(alpha * ROMAN_ALPHA));
+    let ps = piece_style(size).color(ink);
+    let rs = roman_style(size).color(ink.mul_alpha(ROMAN_ALPHA));
     let text_h = size * LYRIC_LEADING;
-    for p in &lay.pieces {
-        ui.c.text(&p.text, Rect::new(x + p.x, y + p.y, p.text_w + 2.0, text_h + 2.0), &ps);
+    let widths = lay.pieces.iter().map(|p| p.text_w.max(p.roman_w));
+    let done = fill.map(|(sung, share)| (sung, karaoke::split(widths.clone(), share)));
+    for (i, (p, w)) in lay.pieces.iter().zip(widths.clone()).enumerate() {
+        let text = Rect::new(x + p.x, y + p.y, p.text_w + 2.0, text_h + 2.0);
+        let roman = Rect::new(x + p.x, y + p.y + text_h + ROMAN_GAP, p.roman_w + 2.0, rs.size * 1.25 + 2.0);
+        // Without a fill nothing is sung, and each is drawn once.
+        let (sung, share) = match done {
+            Some((sung, (at, into))) => match i.cmp(&at) {
+                std::cmp::Ordering::Less => (sung, 1.0),
+                std::cmp::Ordering::Equal => (sung, into / w.max(1.0)),
+                std::cmp::Ordering::Greater => (sung, 0.0),
+            },
+            None => (ink, 0.0),
+        };
+        ui.c.text_filled(&p.text, text, &ps, sung, share);
         if p.roman_w > 0.0 {
-            ui.c.text(&p.roman, Rect::new(x + p.x, y + p.y + text_h + ROMAN_GAP, p.roman_w + 2.0, rs.size * 1.25 + 2.0), &rs);
+            ui.c.text_filled(&p.roman, roman, &rs, sung.mul_alpha(ROMAN_ALPHA), share);
         }
     }
 }
@@ -1108,6 +1132,12 @@ fn draw_synced(
         ui.request_anim();
     }
     let target = browsed;
+    // Karaoke: the sung line and how much of it is sung.
+    let karaoke = ctx.karaoke.filter(|_| cur >= off && cur < n_rows).map(|colour| {
+        let i = cur - off;
+        let at = a.hold.at(i as u64, ctx.pos);
+        (colour, karaoke::sung(at, lines[i].time_s, lines.get(i + 1).map(|n| n.time_s), lines[i].text.trim()))
+    });
 
     // Critically damped follow of the current row.
     let diff = target - pui.lyric_pos;
@@ -1224,11 +1254,28 @@ fn draw_synced(
             if row.k != 1.0 {
                 ui.c.scale_about(Point::new(vp.x, y), row.k);
             }
+            // The sung line fills; its unsung part dims only as the scroll
+            // brings it in (`d` 1 to 0), so it doesn't darken first.
+            let (ink, fill) = match karaoke.filter(|_| row.r == cur) {
+                Some((sung, share)) => (Color::white(alpha * lerp(UNSUNG, 1.0, row.d.min(1.0))), Some((sung.mul_alpha(alpha), share))),
+                None => match ctx.karaoke.filter(|_| row.r + 1 == cur && row.d < 1.0 && pui.lyric_browse == 0.0) {
+                    // The line just sung gives its colour back as it scrolls away.
+                    Some(c) => {
+                        let plain = if ui.c.look().light { Color::black(1.0) } else { Color::white(1.0) };
+                        (Color::lerp(c, plain, row.d).with_alpha(alpha), None)
+                    }
+                    None => (Color::white(alpha), None),
+                },
+            };
             if row.ruby.is_some() {
-                draw_ruby(ui, a, row.r, row.size_q * RUBY_SIZE, vp.x, y, alpha);
+                draw_ruby(ui, a, row.r, row.size_q * RUBY_SIZE, vp.x, y, ink, fill);
             } else {
-                let ts = lyric_style(row.size_q).color(Color::white(alpha)).top();
-                ui.c.text(row.text, Rect::new(vp.x, y, row.wrap_w, row.lay_h + 2.0), &ts);
+                let ts = lyric_style(row.size_q).color(ink).top();
+                let r = Rect::new(vp.x, y, row.wrap_w, row.lay_h + 2.0);
+                match fill {
+                    Some((sung, share)) => ui.c.text_filled(row.text, r, &ts, sung, share),
+                    None => ui.c.text(row.text, r, &ts),
+                }
             }
             ui.c.restore_transform(m0);
         }
@@ -1323,7 +1370,7 @@ fn draw_plain(
             let alpha = palette::TEXT_DIM.a * ft * fb;
             if alpha > 0.01 {
                 match pieces(i) {
-                    Some(_) => draw_ruby(ui, a, i, PLAIN_SIZE, vp.x, y, alpha),
+                    Some(_) => draw_ruby(ui, a, i, PLAIN_SIZE, vp.x, y, Color::white(alpha), None),
                     None => ui.c.text(text, Rect::new(vp.x, y, vp.w, h + 2.0), &ts.color(Color::white(alpha))),
                 }
             }

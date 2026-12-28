@@ -318,6 +318,7 @@ pub enum Key {
     Lyrics,
     Pronunciation,
     MediaActivity,
+    Karaoke,
     MusicFps,
     ClipMax,
     ClipKeep,
@@ -616,6 +617,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 Some("Lyrics"),
                 vec![
                     switch(Key::Lyrics, "Synced lyrics", Some("Lyrics move with the song, from LRCLIB"), s.lyrics),
+                    switch(Key::Karaoke, "Karaoke", Some("The line fills with the cover's colour as it's sung. The timing within a line is a guess."), s.lyrics_karaoke),
                     switch(Key::Pronunciation, "Lyrics pronunciation", Some("Romaji, pinyin and Korean under the lines"), s.lyrics_pronunciation),
                     item(Key::LyricsOffset, "Timing", Some("Shift every line earlier or later"), Ctl::Stepper(offset_text(s.lyrics_offset_ms))),
                     item(Key::LyricsSize, "Size", Some("The line on the closed island"), Ctl::Choice(names(&LYRICS_SIZE), chosen(&LYRICS_SIZE, s.lyrics_size))),
@@ -975,6 +977,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             _ => return,
         },
         Key::Lyrics => s.lyrics = !s.lyrics,
+        Key::Karaoke => s.lyrics_karaoke = !s.lyrics_karaoke,
         Key::Pronunciation => s.lyrics_pronunciation = !s.lyrics_pronunciation,
         Key::MediaActivity => s.show_media_activity = !s.show_media_activity,
         Key::MusicProgress => s.music_progress = !s.music_progress,

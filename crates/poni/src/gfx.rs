@@ -733,6 +733,11 @@ struct LayoutKey {
     h: u32,
 }
 
+/// The most rows [`Canvas::text_filled`] fills through, and how far its clips
+/// reach past the text's box.
+const FILL_ROWS: usize = 48;
+const FILL_OVERHANG: f32 = 6.0;
+
 const PREMUL_BGRA: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
 const CLEAR: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
@@ -2181,13 +2186,85 @@ impl<'a> Canvas<'a> {
             return;
         }
         if let Ok(layout) = self.g.layout(s, st, r.w, r.h) {
-            self.set_text_brush(st.color);
-            // Colour fonts in colour: emoji in a message, a title or a lyric
-            // (Segoe UI Emoji), not as outlines in the text's colour.
-            let snap = if self.snap_text { D2D1_DRAW_TEXT_OPTIONS_NONE } else { D2D1_DRAW_TEXT_OPTIONS_NO_SNAP };
-            let opts = snap | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
-            unsafe { self.g.rt.DrawTextLayout(pt(r.x, r.y), &layout, &self.g.brush, opts) };
+            self.draw_layout(&layout, r, st.color);
         }
+    }
+
+    /// [`Canvas::text`] with its first `share` (0..1, in reading order, row
+    /// by row) in `sung` and the rest in `st`'s colour: one layout, drawn
+    /// once per colour through clips on whole device pixels.
+    pub fn text_filled(&mut self, s: &str, r: Rect, st: &TextStyle, sung: Color, share: f32) {
+        if !(share > 0.0) {
+            return self.text(s, r, st);
+        }
+        if share >= 1.0 {
+            return self.text(s, r, &st.color(sung));
+        }
+        if s.is_empty() || r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let Ok(layout) = self.g.layout(s, st, r.w, r.h) else { return };
+        // The box of each row of words, as DirectWrite laid them out.
+        let mut rows = [DWRITE_HIT_TEST_METRICS::default(); FILL_ROWS];
+        let mut n = 0u32;
+        let len = s.encode_utf16().count() as u32;
+        if unsafe { layout.HitTestTextRange(0, len, r.x, r.y, Some(&mut rows), &mut n) }.is_err() || n == 0 {
+            return self.text(s, r, st);
+        }
+        let rows = &rows[..(n as usize).min(FILL_ROWS)];
+        let (k, into) = poni_core::karaoke::split(rows.iter().map(|m| m.width), share);
+        let Some(row) = rows.get(k) else { return self.text(s, r, &st.color(sung)) };
+        // Bands reach past the box for letters that hang out of it.
+        let (left, right) = (r.x - FILL_OVERHANG, r.right() + FILL_OVERHANG);
+        let top = if k == 0 { r.y - FILL_OVERHANG } else { self.pixel_y(row.top) };
+        let bottom = if k + 1 == rows.len() { r.bottom() + FILL_OVERHANG } else { self.pixel_y(rows[k + 1].top) };
+        // Right-to-left words fill from their right.
+        let rtl = row.bidiLevel % 2 == 1;
+        let x = self.pixel_x(if rtl { row.left + row.width - into } else { row.left + into });
+        let (done, rest) = if rtl { ((x, right), (left, x)) } else { ((left, x), (x, right)) };
+        let first = r.y - FILL_OVERHANG;
+        let last = r.bottom() + FILL_OVERHANG;
+        for (colour, x0, x1, y0, y1) in [
+            (sung, left, right, first, top),
+            (sung, done.0, done.1, top, bottom),
+            (st.color, rest.0, rest.1, top, bottom),
+            (st.color, left, right, bottom, last),
+        ] {
+            if x1 > x0 && y1 > y0 {
+                unsafe { self.g.rt.PushAxisAlignedClip(&rectf(Rect::new(x0, y0, x1 - x0, y1 - y0)), D2D1_ANTIALIAS_MODE_ALIASED) };
+                self.draw_layout(&layout, r, colour);
+                self.unclip();
+            }
+        }
+    }
+
+    /// `x` moved onto a whole device pixel under the current transform.
+    fn pixel_x(&self, x: f32) -> f32 {
+        let (m, s) = (self.save_transform(), self.scale().max(0.1));
+        if m.M11 > 0.0 {
+            (((x * m.M11 + m.M31) * s).round() / s - m.M31) / m.M11
+        } else {
+            x
+        }
+    }
+
+    /// As [`Canvas::pixel_x`], down.
+    fn pixel_y(&self, y: f32) -> f32 {
+        let (m, s) = (self.save_transform(), self.scale().max(0.1));
+        if m.M22 > 0.0 {
+            (((y * m.M22 + m.M32) * s).round() / s - m.M32) / m.M22
+        } else {
+            y
+        }
+    }
+
+    fn draw_layout(&mut self, layout: &IDWriteTextLayout, r: Rect, color: Color) {
+        self.set_text_brush(color);
+        // Colour fonts in colour: emoji in a message, a title or a lyric
+        // (Segoe UI Emoji), not as outlines in the text's colour.
+        let snap = if self.snap_text { D2D1_DRAW_TEXT_OPTIONS_NONE } else { D2D1_DRAW_TEXT_OPTIONS_NO_SNAP };
+        let opts = snap | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+        unsafe { self.g.rt.DrawTextLayout(pt(r.x, r.y), layout, &self.g.brush, opts) };
     }
 
     /// Measure text: (width, height) in DIPs, laid out within `max_w`.

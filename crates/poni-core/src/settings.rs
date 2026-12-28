@@ -391,6 +391,9 @@ pub struct Settings {
     pub lyrics_size: u32,
     pub lyrics_bold: bool,
     pub lyrics: bool,
+    /// The sung line fills with the cover's colour as it goes
+    /// (`crate::karaoke`).
+    pub lyrics_karaoke: bool,
     /// Romanized "pronunciation" line under Japanese, Korean and Chinese lyrics.
     pub lyrics_pronunciation: bool,
     /// Shift synced lyrics: positive shows each line earlier (ms).
@@ -632,6 +635,7 @@ impl Default for Settings {
             lyrics_size: 13,
             lyrics_bold: true,
             lyrics: true,
+            lyrics_karaoke: true,
             lyrics_pronunciation: true,
             lyrics_offset_ms: 0,
             lyrics_device_offsets: Vec::new(),
