@@ -23,7 +23,8 @@ use crate::aurora;
 use crate::commands::Command;
 use crate::gfx::{Canvas, Image, ImageData, TextStyle, Weight};
 use crate::icons::Icon;
-use crate::pages::settings::picker_width;
+use crate::motion::{mkey, Motion, SCROLLING, SLIDE, SWITCHING, WASH};
+use crate::pages::settings::{draw_switch, picker_width};
 use crate::pages::PageKind;
 use crate::pill::status;
 use crate::state::AppState;
@@ -33,7 +34,6 @@ use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::svgpath::Seg;
 use poni_core::settings::{AuroraColour, ColourFormat, IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Settings, Theme};
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 /// The card, in DIPs. Windows' window gives it room for its shadow and is
 /// less tall on a short screen (the content scrolls).
@@ -70,7 +70,6 @@ const PICKER_H: f32 = 26.0;
 /// The picker's and the switch's insides, as the island's Settings page has them.
 const SEG_INSET: f32 = 2.0;
 const SEG_PAD: f32 = 11.0;
-const KNOB_INSET: f32 = 2.0;
 const STEP_BTN: f32 = 26.0;
 const STEP_VALUE_W: f32 = 84.0;
 /// Aurora's colours: the round swatches under their row's words.
@@ -328,6 +327,7 @@ pub enum Key {
     AuroraDepth,
     HoverDelay,
     MakeWay,
+    PageMotion,
     CloseDelay,
     Width,
     ClosedSize,
@@ -623,9 +623,10 @@ fn aurora_rows(s: &Settings) -> Vec<Item> {
     rows
 }
 
-/// Words the search knows Aurora's rows by, besides what they say.
+/// Words the search knows some rows by, besides what they say.
 fn search_words(key: Key) -> &'static str {
     match key {
+        Key::PageMotion => "animation motion",
         Key::AuroraColour => "aurora's colour hue indigo teal magenta maroon ocean custom",
         Key::AuroraDaily | Key::AuroraHue | Key::AuroraVivid | Key::AuroraDepth => "aurora's colour hue",
         _ => "",
@@ -678,6 +679,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                         .chain((!s.open_on_click).then(|| item(Key::HoverDelay, "Opens after", Some("How long the pointer rests on the island first"), Ctl::Choice(names(&HOVER), nearest(&HOVER, s.hover_delay_ms)))))
                         .chain([
                         switch(Key::MakeWay, "Make way for the pointer", Some("Steps aside when the pointer comes; push to the top to open"), s.make_way),
+                        switch(Key::PageMotion, "Smooth pages", Some("Highlights, bars and lists glide as they change. Rests on battery saver."), s.page_motion),
                         item(Key::CloseDelay, "Closes", Some("Once the pointer leaves the open island"), Ctl::Choice(names(&CLOSE), nearest(&CLOSE, s.collapse_delay_ms))),
                         item(Key::ClosedSize, "Size when closed", Some("The closed island and what's on it"), Ctl::Choice(names(&CLOSED_SIZE), chosen(&CLOSED_SIZE, s.island_scale_pct))),
                     ])
@@ -998,6 +1000,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             _ => return,
         },
         Key::MakeWay => s.make_way = !s.make_way,
+        Key::PageMotion => s.page_motion = !s.page_motion,
         Key::HoverDelay => match act {
             Act::Pick(i) if i < HOVER.len() => s.hover_delay_ms = HOVER[i].0,
             _ => return,
@@ -1254,8 +1257,8 @@ fn slide(st: &mut AppState, field: fn(&mut Settings) -> &mut u32, act: Act, min:
 pub struct Frame {
     /// The card: what the window shows of the content (DIPs).
     pub card: Rect,
-    /// Everything lands where it's going at once: the system asks for less
-    /// motion, or a picture is taken.
+    /// Everything lands where it's going at once: Smooth pages is off,
+    /// battery saver is on, or a picture is taken.
     pub still: bool,
 }
 
@@ -1435,127 +1438,6 @@ impl Drop for View {
     fn drop(&mut self) {
         let _ = DIORAMA_KEPT.try_with(|kept| kept.try_borrow_mut().map(|mut k| k.take()));
     }
-}
-
-// ---------------------------------------------------------------- motion
-
-/// How fast a value glides: a critically damped spring of this many
-/// radians a second, so it never overshoots and has all but arrived after
-/// about 4.5 / pace seconds.
-/// Hover and press washes: about a tenth of a second.
-const WASH: f32 = 46.0;
-/// A switch's knob and colour.
-const SWITCHING: f32 = 24.0;
-/// A highlight going to another row or choice.
-const SLIDE: f32 = 24.0;
-/// The content after a mouse wheel.
-const SCROLLING: f32 = 22.0;
-/// A motion's first step out of rest: about one refresh (144 Hz's is 1/144,
-/// 60 Hz's 1/60), however long the window was still.
-const FIRST_STEP: f32 = 1.0 / 120.0;
-
-/// Values that glide to where they're going, a step a frame at the
-/// display's own rate (120 Hz on ProMotion, 144 Hz on a 144 Hz screen),
-/// and stop there. Only answers to the person move: a value first asked
-/// for starts where it's going, so the window opens complete.
-#[derive(Default)]
-struct Motion {
-    /// Each value, its speed, and whether it is the section's content's,
-    /// by key.
-    vals: HashMap<u64, (f32, f32, bool)>,
-    /// Values asked for from now on (this frame) are the section's content's.
-    content: bool,
-    /// Seconds since the last frame, at most a thirtieth: a long pause
-    /// doesn't jump.
-    dt: f32,
-    last: f64,
-    /// Something hasn't arrived yet.
-    moving: bool,
-    /// This frame, everything lands at once.
-    snap: bool,
-    /// So does the next one (a section opened from outside).
-    snap_next: bool,
-    /// Where the last frame's sliders take the wheel: the content doesn't
-    /// scroll under them.
-    sliders: Vec<Rect>,
-    /// Where what still moves will be drawn on the next frame (from where
-    /// it is to where it's going): a frame of a glide redraws only that.
-    next: Option<Rect>,
-}
-
-impl Motion {
-    fn begin(&mut self, now: f64, still: bool) {
-        // Out of rest, a motion starts with one refresh's step, not the whole
-        // time since the last frame (a jump on its first frame).
-        let dt = if self.moving { (now - self.last) as f32 } else { FIRST_STEP };
-        self.dt = dt.clamp(0.0, 1.0 / 30.0);
-        self.last = now;
-        self.moving = false;
-        self.snap = still || std::mem::take(&mut self.snap_next);
-        self.next = None;
-        self.content = false;
-    }
-
-    /// Another section opens: its rows start where they're going, not where
-    /// the last section's rows in their place were (a switch would slide).
-    fn leave_section(&mut self) {
-        self.vals.retain(|_, v| !v.2);
-    }
-
-    /// Something in `r` still moves: the next frame redraws it.
-    fn cover(&mut self, r: Rect) {
-        self.next = Some(match self.next {
-            Some(n) => {
-                let (x0, y0) = (n.x.min(r.x), n.y.min(r.y));
-                Rect::new(x0, y0, n.right().max(r.right()) - x0, n.bottom().max(r.bottom()) - y0)
-            }
-            None => r,
-        });
-    }
-
-    /// `key`'s value this frame on its way to `target` at `pace`; within
-    /// `near` it has arrived.
-    fn glide(&mut self, key: u64, target: f32, pace: f32, near: f32) -> f32 {
-        let content = self.content;
-        let e = self.vals.entry(key).or_insert((target, 0.0, content));
-        let (x, v, _) = *e;
-        if self.snap || ((x - target).abs() < near && v.abs() < near * pace) {
-            *e = (target, 0.0, content);
-            return target;
-        }
-        self.moving = true;
-        if self.dt <= 0.0 {
-            return x;
-        }
-        let (t, d) = (self.dt, x - target);
-        let k = (-pace * t).exp();
-        let nd = (d + (v + pace * d) * t) * k;
-        let nv = (v - pace * (v + pace * d) * t) * k;
-        *e = (target + nd, nv, content);
-        target + nd
-    }
-
-    /// A 0..1 value (an opacity, a switch's way across): within 0.4 % it
-    /// has arrived.
-    fn fade(&mut self, key: u64, target: f32, pace: f32) -> f32 {
-        self.glide(key, target, pace, 0.004)
-    }
-
-    /// A position or a size, in DIPs: within a third of one it has arrived
-    /// (under a pixel at any scale), so no frames go to a tail nobody sees.
-    fn slide(&mut self, key: u64, target: f32, pace: f32) -> f32 {
-        self.glide(key, target, pace, 0.3)
-    }
-
-    /// Put `key` at `value` now (a trackpad's scroll).
-    fn jump(&mut self, key: u64, value: f32) {
-        self.vals.insert(key, (value, 0.0, self.content));
-    }
-}
-
-/// A key for one of a widget's moving values.
-fn mkey(id: u64, what: u64) -> u64 {
-    id.wrapping_mul(0x9E3779B97F4A7C15) ^ what
 }
 
 const K_WASH: u64 = 1;
@@ -1995,7 +1877,7 @@ fn draw_row(ui: &mut Ui, it: &Item, at: (usize, usize), row: Rect, view: Rect, a
                 m.cover(sw.inset(-1.0, -1.0));
             }
             let alpha = if on.is_some() { 1.0 } else { 0.5 };
-            ui.c.with_alpha(alpha, |c| draw_switch_at(c, sw, k, accent));
+            ui.c.with_alpha(alpha, |c| draw_switch(c, sw, k, accent));
         }
         Ctl::Choice(names, sel) => {
             let y = row.center().y - PICKER_H / 2.0;
@@ -2178,20 +2060,6 @@ fn draw_track(c: &mut Canvas, r: Rect, colours: &[Color]) {
         }
     });
     c.stroke_rrect(r, cap, Color::white(0.35), 1.0);
-}
-
-/// A switch `k` of the way on (0 off, 1 on): the knob slides across and
-/// the track takes the accent as it goes (the island's switch, in motion).
-fn draw_switch_at(c: &mut Canvas, r: Rect, k: f32, accent: Color) {
-    let k = k.clamp(0.0, 1.0);
-    c.fill_rrect(r, r.h / 2.0, palette::TRACK.mul_alpha(1.0 - k));
-    if k > 0.0 {
-        c.fill_rrect(r, r.h / 2.0, accent.mul_alpha(k));
-    }
-    let d = r.h - 2.0 * KNOB_INSET;
-    let x0 = r.x + KNOB_INSET + d / 2.0;
-    let x1 = r.right() - KNOB_INSET - d / 2.0;
-    c.fill_circle(Point::new(x0 + (x1 - x0) * k, r.center().y), d / 2.0, palette::ON_ACCENT);
 }
 
 /// The island's picker (choices side by side in a track, the chosen one
@@ -2466,7 +2334,7 @@ fn tab_row(ui: &mut Ui, st: &AppState, p: PageKind, (i, n): (usize, usize), row:
     if k != k_to {
         m.cover(sw.inset(-1.0, -1.0));
     }
-    draw_switch_at(ui.c, sw, k, accent);
+    draw_switch(ui.c, sw, k, accent);
     let tx = inner.x + 56.0;
     let tw = (up.x - 12.0 - tx).max(0.0);
     ui.c.text(p.title(), Rect::new(tx, cy - 19.0, tw, 19.0), &TextStyle::body().color(ink));
@@ -2795,6 +2663,14 @@ mod tests {
         // The lock shortcut's menu shows while its switch is on, found by "shortcut".
         let found = search(&st, "shortcut");
         assert!(found.iter().any(|b| matches!(b, Block::Group(_, items) if items.iter().any(|i| i.key == Key::LockKey))));
+        // Smooth pages, also by another word for it; its switch flips.
+        for word in ["smooth", "animation"] {
+            let found = search(&st, word);
+            assert!(found.iter().any(|b| matches!(b, Block::Group(_, items) if items.iter().any(|i| i.key == Key::PageMotion))), "{word}");
+        }
+        let mut st = st;
+        apply(&mut st, Key::PageMotion, Act::Toggle);
+        assert!(!st.settings.page_motion);
         assert_eq!(search(&st, "zzzz"), vec![Block::Note("No setting matches.")]);
     }
 
@@ -3084,84 +2960,6 @@ mod tests {
         // The window closes: nothing of it is kept.
         drop(view);
         assert!(DIORAMA_KEPT.with(|kept| kept.borrow().is_none()));
-    }
-
-    #[test]
-    fn motion_glides_without_overshoot_and_stops() {
-        let mut m = Motion::default();
-        // Asked for the first time, a value starts where it's going: the
-        // window opens complete.
-        m.begin(1.0, false);
-        assert_eq!(m.slide(7, 100.0, SLIDE), 100.0);
-        assert!(!m.moving);
-        // Sent elsewhere, it moves a little every frame at 144 Hz, never
-        // past where it's going, and stops there.
-        let (mut t, mut last, mut frames) = (1.0, 100.0f32, 0);
-        loop {
-            t += 1.0 / 144.0;
-            m.begin(t, false);
-            let x = m.slide(7, 0.0, SLIDE);
-            assert!(x <= last + 1e-4 && x >= 0.0, "frame {frames}: {x} after {last}");
-            last = x;
-            frames += 1;
-            if !m.moving {
-                break;
-            }
-            assert!(frames < 144, "still moving after a second");
-        }
-        assert_eq!(last, 0.0);
-        // About a third of a second, then no more frames.
-        assert!((30..60).contains(&frames), "{frames} frames");
-        m.begin(t + 1.0 / 144.0, false);
-        assert_eq!(m.slide(7, 0.0, SLIDE), 0.0);
-        assert!(!m.moving);
-        // A switch's knob arrives sooner; a hover wash sooner still.
-        let count = |pace: f32| {
-            let mut m = Motion::default();
-            m.begin(1.0, false);
-            m.fade(1, 0.0, pace);
-            let (mut t, mut n) = (1.0, 0);
-            loop {
-                t += 1.0 / 144.0;
-                m.begin(t, false);
-                m.fade(1, 1.0, pace);
-                n += 1;
-                if !m.moving || n > 300 {
-                    return n;
-                }
-            }
-        };
-        assert!(count(WASH) < count(SWITCHING) && count(SWITCHING) <= 48, "wash {} switch {}", count(WASH), count(SWITCHING));
-        // Less motion (or a picture): everything lands at once.
-        m.begin(t + 1.0, true);
-        assert_eq!(m.slide(7, 50.0, SLIDE), 50.0);
-        assert!(!m.moving);
-        // Out of rest, the first step is about one refresh, however long the
-        // window was still: no jump as it starts.
-        let mut m = Motion::default();
-        m.begin(1.0, false);
-        m.slide(9, 0.0, SLIDE);
-        m.begin(10.0, false);
-        let first = m.slide(9, 100.0, SLIDE);
-        assert!(first > 0.0 && first < 3.0, "first step {first}");
-        // A long pause on the way doesn't jump either: a step is at most a 30th of a second.
-        m.begin(20.0, false);
-        let next = m.slide(9, 100.0, SLIDE);
-        assert!(next < 40.0, "{first} then {next}");
-        // Another section opens: the switch in a row's place starts as it is
-        // (no slide from the last section's), while the sidebar's highlight
-        // glides on.
-        let mut m = Motion::default();
-        m.begin(1.0, false);
-        m.slide(1, 0.0, SLIDE);
-        m.content = true;
-        m.fade(2, 1.0, SWITCHING);
-        m.begin(1.0 + 1.0 / 144.0, false);
-        m.leave_section();
-        let highlight = m.slide(1, 100.0, SLIDE);
-        m.content = true;
-        assert_eq!(m.fade(2, 0.0, SWITCHING), 0.0);
-        assert!(highlight > 0.0 && highlight < 100.0 && m.moving, "{highlight}");
     }
 
     #[test]

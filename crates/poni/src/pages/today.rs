@@ -10,12 +10,18 @@
 //! first ("09:30 Rapat") is the event's time; the bell says when to be
 //! reminded (on the island, as a notice: `App::agenda_*`).
 //!
+//! Another month slides in from the side it lies on as the one shown
+//! fades out, the picked day's ring glides to its cell, and the picked
+//! day's lines fade in ([`crate::motion`]); clicks land on the new ones at
+//! once.
+//!
 //! Everything is on this PC (`poni_core::agenda`; the events are saved
 //! with the tasks). It asks for no frames of its own: the date moves at
 //! midnight ([`next_wake`]).
 
 use crate::gfx::{TextStyle, Weight};
 use crate::icons::Icon;
+use crate::motion::mkey;
 use crate::state::AppState;
 use crate::ui::{wid, wid_n, PillStyle, Ui, PILL_SMALL};
 use poni_core::agenda::{self, Every};
@@ -34,6 +40,8 @@ const COUNTDOWN_DAYS: i64 = 60;
 const COUNTDOWN_MAX: usize = 3;
 const LINE_H: f32 = 18.0;
 const EVENT_H: f32 = 22.0;
+/// How far a month slides as it changes.
+const MONTH_SLIDE: f32 = 14.0;
 /// The time picker's step (minutes), by a button or a wheel notch.
 const TIME_STEP: i32 = 5;
 const MAX_TITLE: usize = 80;
@@ -86,10 +94,10 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     draw_panel(ui, st, Rect::new(px, area.y, (area.right() - px).max(0.0), area.h), today, picked);
 }
 
-/// The month `ym` in `r`: its name and the arrows, the initials, the days.
+/// The month `ym` in `r`: its name and the arrows, the initials, the days,
+/// and the ring on the day picked. Changing month, the one it was slides out
+/// the other way under it.
 fn draw_month(ui: &mut Ui, st: &mut AppState, r: Rect, cell_w: f32, (y, m): (i32, u8), today: (i32, u8, u8), picked: (i32, u8, u8)) {
-    let title = format!("{} {y}", MONTH_LONG[(m.clamp(1, 12) - 1) as usize]);
-    ui.c.text(&title, Rect::new(r.x + 4.0, r.y, r.w - 60.0, TITLE_H), &TextStyle::body().weight(Weight::Semibold));
     let arrow = |i: f32| Rect::new(r.right() - (2.0 - i) * 26.0, r.y, 24.0, 24.0);
     let mut go = 0;
     if ui.icon_button(wid("today.prev"), arrow(0.0), Icon::ChevronLeft, palette::TEXT_DIM, 16.0).clicked {
@@ -103,6 +111,78 @@ fn draw_month(ui: &mut Ui, st: &mut AppState, r: Rect, cell_w: f32, (y, m): (i32
         let to = (n.div_euclid(12), (n.rem_euclid(12) + 1) as u8);
         st.ui.cal_month = (to != (today.0, today.1)).then_some(to);
     }
+    let index = |y: i32, m: u8| i64::from(y) * 12 + i64::from(m) - 1;
+    let (old, t) = ui.swap(wid("today.month"), index(y, m) as u64, &index(y, m).to_string());
+    let base = ui.c.alpha();
+    let at = ui.c.save_transform();
+    let mut dir = 0.0;
+    if let Some(n) = old.and_then(|o| o.parse::<i64>().ok()) {
+        dir = (index(y, m) - n).signum() as f32;
+        let was = (n.div_euclid(12) as i32, (n.rem_euclid(12) + 1) as u8);
+        // Gone faster than the new one comes: less of a double.
+        ui.c.set_alpha(base * (1.0 - t) * (1.0 - t));
+        ui.c.translate(-dir * MONTH_SLIDE * t, 0.0);
+        let snap = ui.c.set_text_snap(false);
+        month_grid(ui, st, r, cell_w, was, today, picked, false);
+        ui.c.set_text_snap(snap);
+        ui.c.restore_transform(at);
+    }
+    ui.c.set_alpha(base * if dir == 0.0 { 1.0 } else { t });
+    ui.c.translate(dir * MONTH_SLIDE * (1.0 - t), 0.0);
+    let snap = ui.c.set_text_snap(dir == 0.0);
+    month_grid(ui, st, r, cell_w, (y, m), today, picked, true);
+    draw_ring(ui, st, r, cell_w, (y, m), today, picked, dir != 0.0);
+    ui.c.set_text_snap(snap);
+    ui.c.restore_transform(at);
+    ui.c.set_alpha(base);
+}
+
+/// Where the ring on the day picked belongs in the month `ym`.
+fn ring_at(r: Rect, cell_w: f32, (y, m): (i32, u8), today: (i32, u8, u8), picked: (i32, u8, u8)) -> Option<Point> {
+    let first = days_from_civil(y, m, 1);
+    let start = first - (i64::from(weekday_from_days(first)) + 6) % 7;
+    let i = days_from_civil(picked.0, picked.1, picked.2) - start;
+    (picked != today && (0..42).contains(&i)).then(|| {
+        let top = r.y + TITLE_H + INITIALS_H;
+        Point::new(r.x + ((i % 7) as f32 + 0.5) * cell_w, top + ((i / 7) as f32 + 0.5) * CELL_H)
+    })
+}
+
+fn ring_radius(cell_w: f32) -> f32 {
+    (CELL_H.min(cell_w) / 2.0 - 2.0).clamp(8.0, 11.0)
+}
+
+/// The ring glides to the day picked, and fades as it comes or goes. With a
+/// new month (`fresh`) it belongs to that grid: it starts in its place.
+#[allow(clippy::too_many_arguments)]
+fn draw_ring(ui: &mut Ui, st: &AppState, r: Rect, cell_w: f32, ym: (i32, u8), today: (i32, u8, u8), picked: (i32, u8, u8), fresh: bool) {
+    let key = wid("today.ring");
+    let to = ring_at(r, cell_w, ym, today, picked);
+    let there = f32::from(u8::from(to.is_some()));
+    if fresh {
+        ui.jump(mkey(key, 1), there);
+    }
+    let unseen = fresh || ui.moving_value(mkey(key, 1)).is_some_and(|a| a <= 0.0);
+    let a = ui.fade(mkey(key, 1), there);
+    // Fading out, it stays where it was.
+    let kept = ui.moving_value(mkey(key, 2)).zip(ui.moving_value(mkey(key, 3)));
+    let Some(to) = to.or_else(|| kept.map(|(x, y)| Point::new(x, y))) else { return };
+    if unseen {
+        ui.jump(mkey(key, 2), to.x);
+        ui.jump(mkey(key, 3), to.y);
+    }
+    let c = Point::new(ui.slide(mkey(key, 2), to.x), ui.slide(mkey(key, 3), to.y));
+    if a > 0.0 {
+        ui.c.stroke_circle(c, ring_radius(cell_w), st.accent.mul_alpha(a), 1.5);
+    }
+}
+
+/// One month's name, initials and days. `live`: they take clicks (not the
+/// month on its way out).
+#[allow(clippy::too_many_arguments)]
+fn month_grid(ui: &mut Ui, st: &mut AppState, r: Rect, cell_w: f32, (y, m): (i32, u8), today: (i32, u8, u8), picked: (i32, u8, u8), live: bool) {
+    let title = format!("{} {y}", MONTH_LONG[(m.clamp(1, 12) - 1) as usize]);
+    ui.c.text(&title, Rect::new(r.x + 4.0, r.y, r.w - 60.0, TITLE_H), &TextStyle::body().weight(Weight::Semibold));
     let initials = TextStyle::caption().weight(Weight::Semibold).center();
     for (col, s) in INITIALS.iter().enumerate() {
         let color = if col == 6 { RED.with_alpha(0.8) } else { palette::TEXT_FAINT };
@@ -111,14 +191,15 @@ fn draw_month(ui: &mut Ui, st: &mut AppState, r: Rect, cell_w: f32, (y, m): (i32
     let first = days_from_civil(y, m, 1);
     let start = first - (i64::from(weekday_from_days(first)) + 6) % 7;
     let today_n = days_from_civil(today.0, today.1, today.2);
-    let picked_n = days_from_civil(picked.0, picked.1, picked.2);
+    // The way out draws its own ring; the live one's glides over the grid.
+    let still_ring = if live { None } else { ring_at(r, cell_w, (y, m), today, picked) };
     let top = r.y + TITLE_H + INITIALS_H;
     let num = TextStyle::footnote().tabular().center();
     // A Hijri month's first day carries its name, by the calendar Prayer
     // times follows (Kemenag or KHGT).
     let cal = st.settings.prayer.follow.calendar();
     let mark_st = TextStyle::new(9.5).weight(Weight::Semibold).center().color(st.accent);
-    let radius = (CELL_H.min(cell_w) / 2.0 - 2.0).clamp(8.0, 11.0);
+    let radius = ring_radius(cell_w);
     for i in 0..42 {
         let day = start + i;
         let (dy, dm, dd) = civil_from_days(day);
@@ -126,7 +207,7 @@ fn draw_month(ui: &mut Ui, st: &mut AppState, r: Rect, cell_w: f32, (y, m): (i32
         let cell = Rect::new(r.x + col as f32 * cell_w, top + row * CELL_H, cell_w, CELL_H);
         let c = cell.center();
         let inside = dm == m;
-        if ui.button(wid_n("today.day", i as u64), cell).clicked {
+        if live && ui.button(wid_n("today.day", i as u64), cell).clicked {
             st.ui.cal_day = Some((dy, dm, dd)).filter(|p| *p != today);
             if !inside {
                 st.ui.cal_month = Some((dy, dm)).filter(|p| *p != (today.0, today.1));
@@ -151,9 +232,6 @@ fn draw_month(ui: &mut Ui, st: &mut AppState, r: Rect, cell_w: f32, (y, m): (i32
             ui.c.fill_circle(c, radius, st.accent);
             ui.c.text(&dd.to_string(), num_r, &num.weight(Weight::Bold).color(palette::ON_ACCENT));
         } else {
-            if day == picked_n {
-                ui.c.stroke_circle(c, radius, st.accent, 1.5);
-            }
             ui.c.text(&dd.to_string(), num_r, &num.color(ink));
         }
         if let Some(hijri) = marked {
@@ -167,6 +245,9 @@ fn draw_month(ui: &mut Ui, st: &mut AppState, r: Rect, cell_w: f32, (y, m): (i32
             let dot = if day == today_n { palette::ON_ACCENT } else { st.accent };
             ui.c.fill_circle(Point::new(c.x, cell.bottom() - 3.0), 1.8, dot);
         }
+    }
+    if let Some(c) = still_ring {
+        ui.c.stroke_circle(c, radius, st.accent, 1.5);
     }
 }
 
@@ -193,8 +274,11 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
     ui.c.fill_rect(Rect::new(r.x, y, r.w, px), Color::white(0.10));
     y += 8.0;
 
-    // The day picked.
+    // The day picked. Another one's title and lines fade in.
     let (py, pm, pd) = picked;
+    let base = ui.c.alpha();
+    let k = ui.arrive(wid("today.panel"), days_from_civil(py, pm, pd) as u64);
+    ui.c.set_alpha(base * k);
     let wd = WEEKDAY_SHORT[weekday_from_days(days_from_civil(py, pm, pd)) as usize % 7];
     let mut title = format!("{wd} {pd} {}", MONTH_SHORT[(pm.clamp(1, 12) - 1) as usize]);
     if py != today.0 {
@@ -261,8 +345,9 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
                 None => name.clone(),
             };
             let over = ui.hovered(hit);
-            if over {
-                ui.c.fill_rrect(row.inset(-4.0, 1.0), 6.0, Color::white(0.05));
+            let lit = ui.wash(wid_n("today.event.wash", *id), over, false);
+            if lit > 0.0 {
+                ui.c.fill_rrect(row.inset(-4.0, 1.0), 6.0, Color::white(0.05 * lit));
             }
             ui.c.fill_circle(Point::new(row.x + 4.0, row.center().y), 2.5, st.accent);
             let x = Rect::new(row.right() - 20.0, row.y + 1.0, 20.0, 20.0);
@@ -285,8 +370,9 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
         } else {
             let (id, name, done, time) = &tasks[i - events.len()];
             let resp = ui.button(wid_n("today.task", *id), hit);
-            if resp.hovered {
-                ui.c.fill_rrect(row.inset(-4.0, 1.0), 6.0, Color::white(0.05));
+            let lit = ui.wash(wid_n("today.task", *id), resp.hovered, false);
+            if lit > 0.0 {
+                ui.c.fill_rrect(row.inset(-4.0, 1.0), 6.0, Color::white(0.05 * lit));
             }
             let mark = Rect::new(row.x - 2.0, row.center().y - 7.0, 14.0, 14.0);
             if *done {
@@ -327,6 +413,7 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
         let thumb_y = track.y + (track.h - thumb_h) * (offset / max_scroll);
         ui.c.fill_rrect(Rect::new(track.x, thumb_y, track.w, thumb_h), 1.0, Color::white(0.25));
     }
+    ui.c.set_alpha(base);
     // A repeating task's later day only shows it: checking happens on the
     // day it's due now (then it moves on to its next).
     if let Some(id) = checked.filter(|id| st.store.tasks.tasks.iter().any(|t| t.id == *id && t.due.is_some_and(|d| (d.year, d.month, d.day) == (py, pm, pd)))) {
@@ -377,16 +464,17 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
         r.x - 2.0
     };
     let x = draw_time_picker(ui, st, x0, ctl_y);
-    // The reminder: off, at its time, or a while before (an all-day
-    // event's in the morning).
+    // The reminder: off, at its time, or a while before. An all-day one
+    // comes in the morning, so it only goes off and on.
     let remind = st.ui.cal_remind.unwrap_or(Some(10));
-    let rlabel = agenda::remind_label(remind);
+    let timed = st.ui.cal_time.is_some() || agenda::split_time(&st.ui.cal_input).0.is_some();
+    let rlabel = agenda::bell_label(remind, timed);
     let bw = ui.pill_width(&rlabel, true, true);
     let bell = Rect::new(x + 6.0, ctl_y, bw, PILL_SMALL);
     let bell_style = if remind.is_some() { PillStyle::UtilityAccent(st.accent) } else { PillStyle::Utility };
     if ui.pill(wid("today.remind"), bell, &rlabel, Some(Icon::Bell), bell_style).clicked {
-        let i = agenda::REMINDERS.iter().position(|r| *r == remind).unwrap_or(0);
-        st.ui.cal_remind = Some(agenda::REMINDERS[(i + 1) % agenda::REMINDERS.len()]);
+        st.ui.cal_lead = remind.or(st.ui.cal_lead);
+        st.ui.cal_remind = Some(agenda::next_remind(remind, timed, st.ui.cal_lead.unwrap_or(10)));
     }
     // How often (a task's too: checked, it moves on to its next day).
     let every = st.ui.cal_every;

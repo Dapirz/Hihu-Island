@@ -110,10 +110,15 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         let line = Rect::new(head.x, head.y, end - head.x, head.h);
         ui.c.text("Do not disturb is on", line, &TextStyle::footnote().color(palette::TEXT_DIM).right());
     }
+    // After Clear, the quiet line fades in.
+    let base = ui.c.alpha();
+    let k = ui.arrive(wid("recent.list"), u64::from(st.recent.is_empty()));
+    ui.c.set_alpha(base * k);
     if st.recent.is_empty() {
         let r = Rect::new(area.x, area.y + HEAD_H, area.w, ROW_H);
         let none = if st.quiet.on() { "Nothing lately. New ones wait here, without a card." } else { "Nothing lately. New ones show here after they show on the island." };
         ui.c.text(none, r, &TextStyle::footnote().color(palette::TEXT_DIM));
+        ui.c.set_alpha(base);
         return;
     }
     let now = st.unix;
@@ -121,8 +126,10 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     for (i, n) in st.recent.iter().take(KEEP).enumerate() {
         let row = Rect::new(area.x, area.y + HEAD_H + i as f32 * ROW_H, area.w, ROW_H);
         let resp = ui.button(wid_n("recent.row", i as u64), row);
-        if resp.hovered || resp.pressed {
-            ui.c.fill_rrect(row.inset(-6.0, 2.0), 10.0, Color::white(if resp.pressed { 0.10 } else { 0.06 }));
+        // By the notification, not the row: a new one moves them down.
+        let lit = ui.wash(wid(&n.app_id) ^ wid_n("recent.wash", (n.at as u64) << 32 | n.id as u64), resp.hovered, false);
+        if resp.pressed || lit > 0.0 {
+            ui.c.fill_rrect(row.inset(-6.0, 2.0), 10.0, Color::white(if resp.pressed { 0.10 } else { 0.06 * lit }));
         }
         let logo = Rect::new(row.x, row.center().y - LOGO / 2.0, LOGO, LOGO);
         match st.notify_logos.get(&n.app_id) {
@@ -146,6 +153,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
             open = Some((n.app_id.clone(), n.id));
         }
     }
+    ui.c.set_alpha(base);
     if let Some((app, id)) = open {
         st.cmd(Command::OpenApp(app, id));
     }

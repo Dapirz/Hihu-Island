@@ -42,6 +42,7 @@ Keep it light (see AGENTS.md): nothing runs at rest unless its feature is on.
 | `app/selftest_hooks` | what the self-test drives |
 | `state.rs`, `events.rs`, `commands.rs` | the shared contracts |
 | `activities.rs`, `smoke.rs`, `glass.rs`, `pill/` | the closed island and the themes |
+| `motion.rs` | easing: the Settings window's `Motion`, and the open island's (washes, sliding lifts and rows, cross-fades; `Ui::slide`, `fade`, `swap`, `wash`). Values start where they're going, are dropped when unused, and ask for frames only while they move. Settings > Island > Smooth pages (`page_motion`) off or battery saver lands them at once, in both places; Windows' Animation effects aren't read |
 | `idle_row.rs` | the idle island as a row of what was picked (time, network, date, next prayer, battery) |
 | `pages/` | the open island, one file per page (`card.rs` and `scroll.rs` are helpers) |
 | `gfx.rs`, `ui.rs`, `island.rs`, `window.rs`, `icons.rs`, `logo.rs`, `clock.rs` | rendering, widgets, the outline, windows and the frame clock |
@@ -157,6 +158,9 @@ needs its case in `tick`, which leaves the page when the add-on goes off.
   under 11); colours from `poni_core::geom::palette`, `st.accent`, `st.media_accent()`.
 * Side effects go through `st.cmd`, `st.media_cmd`, `st.save`, `st.chime`, `st.notify`.
 * `ui.request_anim()` only while something must move; never at rest.
+* To ease something the person changed, ask `ui.slide` / `fade` / `swap` / `arrive` /
+  `wash` for it by a key that names the thing, not its row (`motion.rs`); they ask for
+  frames themselves. State changes at once, only the drawing follows.
 * Transient state lives in `st.ui` (`PageUiState`).
 
 ### A service (`services/*.rs`)

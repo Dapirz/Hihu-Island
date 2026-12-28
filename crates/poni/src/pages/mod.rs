@@ -490,8 +490,11 @@ pub(crate) fn draw_header(ui: &mut Ui, st: &mut AppState, r: Rect, page: PageKin
         let tr = tabs[i];
         let resp = ui.button(wid_n("tab", i as u64), tr);
         let active = p == page;
+        let lit = ui.wash(wid_n("tab.wash", p.index() as u64), resp.hovered && !active, false);
+        if lit > 0.0 {
+            ui.c.fill_rrect(tr, TAB_H / 2.0, palette::SURFACE.mul_alpha(lit));
+        }
         if resp.hovered && !active {
-            ui.c.fill_rrect(tr, TAB_H / 2.0, palette::SURFACE);
             hover = Some((i, tr));
         }
         let k = if active { e } else if from.tabbed() && i == fi { 1.0 - e } else { 0.0 };

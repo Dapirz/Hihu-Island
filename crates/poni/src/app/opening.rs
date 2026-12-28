@@ -113,6 +113,7 @@ impl App {
         if self.expanded {
             self.expanded = false;
             self.rested = false;
+            crate::motion::island_clear();
             unsafe {
                 SetTimer(self.hwnd, TIMER_REST, REST_AFTER_MS, None);
             }

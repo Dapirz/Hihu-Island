@@ -8,11 +8,16 @@
 //! clock while it's open (it asks for a frame each half minute then). The
 //! apps' icons come from their programs, asked for once each as their rows
 //! come into sight (`Command::ScreenIcons`).
+//!
+//! Picking another day eases over ([`crate::motion`]): the bars glide, the
+//! total and its lines cross-fade, and the rows slide to their new places.
+//! An app that's gone just goes.
 
 use super::scroll::{fade_edge, Glide, FADE_H};
 use crate::commands::Command;
 use crate::gfx::{TextStyle, Weight};
 use crate::icons::Icon;
+use crate::motion::mkey;
 use crate::state::{AppState, ScreenView};
 use crate::ui::{wid, wid_n, Ui};
 use poni_core::datetime::{civil_from_days, days_from_civil, weekday_from_days, MONTH_SHORT, WEEKDAY_SHORT};
@@ -102,19 +107,37 @@ fn apps_of(st: &AppState, keys: &[String]) -> Vec<(String, AppTime)> {
     apps
 }
 
+/// A text that took another's place (`Ui::swap`): `old` fades out under
+/// `text` as it comes in.
+fn crossfade(ui: &mut Ui, (old, t): &(Option<String>, f32), text: &str, r: Rect, style: &TextStyle) {
+    let base = ui.c.alpha();
+    if let Some(old) = old {
+        // The old one leaves faster than the new one comes: less of a double.
+        ui.c.set_alpha(base * (1.0 - t) * (1.0 - t));
+        ui.c.text(old, Rect::new(r.x, r.y, r.w.max(200.0), r.h), style);
+    }
+    ui.c.set_alpha(base * t);
+    ui.c.text(text, r, style);
+    ui.c.set_alpha(base);
+}
+
 /// A line of text that can be clicked, lit under the pointer. `boxed`: with a
-/// ground of its own at rest and a chevron, so it reads as a button.
-fn link(ui: &mut Ui, id: &'static str, x: f32, y: f32, label: &str, color: Color, boxed: bool) -> bool {
+/// ground of its own at rest and a chevron, so it reads as a button. `swap`:
+/// the text it replaces, fading out.
+#[allow(clippy::too_many_arguments)]
+fn link(ui: &mut Ui, id: &'static str, x: f32, y: f32, label: &str, color: Color, boxed: bool, swap: (Option<String>, f32)) -> bool {
     let style = TextStyle::footnote().color(color);
     let w = ui.c.measure(label, &style, 200.0).0.ceil();
     let r = Rect::new(x - 6.0, y - 1.0, w + if boxed { 26.0 } else { 12.0 }, 18.0);
     let resp = ui.button(wid(id), r);
-    if resp.hovered || boxed {
-        let bg = if resp.pressed { 0.16 } else if resp.hovered { 0.12 } else { 0.06 };
+    let k = ui.wash(wid(id), resp.hovered, false);
+    let rest = if boxed { 0.06 } else { 0.0 };
+    let bg = if resp.pressed { 0.16 } else { rest + (0.12 - rest) * k };
+    if bg > 0.0 {
         ui.c.fill_rrect(r, 6.0, Color::white(bg));
     }
-    let style = if resp.hovered { style.color(palette::TEXT) } else { style };
-    ui.c.text(label, Rect::new(x, y, w + 2.0, 16.0), &style);
+    let style = style.color(Color::lerp(color, palette::TEXT, if resp.pressed { 1.0 } else { k }));
+    crossfade(ui, &swap, label, Rect::new(x, y, w + 2.0, 16.0), &style);
     if boxed {
         ui.c.icon(Icon::ChevronRight, Rect::new(x + w + 4.0, y + 2.0, 12.0, 12.0), palette::TEXT_DIM);
     }
@@ -144,24 +167,35 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         ScreenView::Today => day_label(today, today),
         ScreenView::Day(d) => day_label(d, today),
     };
+    // What's shown, for the cross-fades: a minute passing is no change.
+    let stamp = match view {
+        ScreenView::Today => 0,
+        ScreenView::Week => 1,
+        ScreenView::Day(d) => d as u64,
+    };
     let label_st = TextStyle::footnote().color(palette::TEXT_DIM);
-    ui.c.text(&label, Rect::new(area.x, area.y, 160.0, 16.0), &label_st);
+    let swap = ui.swap(wid("screen.label"), stamp, &label);
+    crossfade(ui, &swap, &label, Rect::new(area.x, area.y, 160.0, 16.0), &label_st);
     if view != ScreenView::Today {
         let x = area.x + ui.c.measure(&label, &label_st, 160.0).0.ceil() + 18.0;
-        if link(ui, "screen.back", x, area.y, "Back to today", st.accent, false) {
+        if link(ui, "screen.back", x, area.y, "Back to today", st.accent, false, (None, 1.0)) {
             next = Some(ScreenView::Today);
         }
     }
     let total = shown.map_or(week_total, |i| totals[i]);
-    ui.c.text(&fmt_dur(total), Rect::new(area.x, area.y + 16.0, 220.0, 32.0), &TextStyle::new(26.0).weight(Weight::Semibold).tabular());
+    let big = fmt_dur(total);
+    let swap = ui.swap(wid("screen.total"), stamp, &big);
+    crossfade(ui, &swap, &big, Rect::new(area.x, area.y + 16.0, 220.0, 32.0), &TextStyle::new(26.0).weight(Weight::Semibold).tabular());
     if view == ScreenView::Week {
         let text = format!("{} a day on average", fmt_dur(average(&totals)));
-        if link(ui, "screen.average", area.x, area.y + 48.0, &text, palette::TEXT_DIM, false) {
+        let swap = ui.swap(wid("screen.line"), stamp, &text);
+        if link(ui, "screen.average", area.x, area.y + 48.0, &text, palette::TEXT_DIM, false, swap) {
             next = Some(ScreenView::Today);
         }
     } else {
         let text = format!("{} in 7 days", fmt_dur(week_total));
-        if link(ui, "screen.week", area.x, area.y + 48.0, &text, palette::TEXT_DIM, true) {
+        let swap = ui.swap(wid("screen.line"), stamp, &text);
+        if link(ui, "screen.week", area.x, area.y + 48.0, &text, palette::TEXT_DIM, true, swap) {
             next = Some(ScreenView::Week);
         }
     }
@@ -175,8 +209,11 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         let x = x0 + i as f32 * (bw + BAR_GAP);
         let column = Rect::new(x - BAR_GAP / 2.0, area.y, bw + BAR_GAP, base + 18.0 - area.y);
         let resp = ui.button(wid_n("screen.day", i as u64), column);
-        if resp.hovered {
-            ui.c.fill_rrect(column.inset(1.0, 0.0), 6.0, Color::white(if resp.pressed { 0.14 } else { 0.08 }));
+        // The bar's values by its date, so midnight moves no other day's.
+        let key = wid_n("screen.bar", day_of(i) as u64);
+        let lit = ui.wash(key, resp.hovered, false);
+        if resp.pressed || lit > 0.0 {
+            ui.c.fill_rrect(column.inset(1.0, 0.0), 6.0, Color::white(if resp.pressed { 0.14 } else { 0.08 * lit }));
         }
         if resp.clicked {
             // The selected bar again, or today's: back to today.
@@ -184,13 +221,11 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         }
         let h = (BAR_H_MAX * t as f32 / most as f32).max(if t > 0 { 3.0 } else { 2.0 });
         let selected = shown == Some(i) || (view == ScreenView::Week && t > 0);
-        let color = if selected {
-            st.accent
-        } else if t > 0 {
-            Color::white(if resp.hovered { 0.55 } else { 0.32 })
-        } else {
-            Color::white(if resp.hovered { 0.22 } else { 0.10 })
-        };
+        let (rest, hover) = if t > 0 { (0.32, 0.55) } else { (0.10, 0.22) };
+        let plain = Color::white(rest + (hover - rest) * lit);
+        let chosen = ui.fade(mkey(key, 2), f32::from(u8::from(selected)));
+        let color = Color::lerp(plain, st.accent, chosen);
+        let h = ui.slide(mkey(key, 3), h);
         ui.c.fill_rrect(Rect::new(x, base - h, bw, h), (bw / 2.0).min(3.0), color);
         let letter = &WEEKDAY_SHORT[weekday_from_days(day_of(i)) as usize % 7][..1];
         let style = TextStyle::caption().center().color(if i == KEEP_DAYS - 1 { palette::TEXT } else { palette::TEXT_DIM });
@@ -202,6 +237,9 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         None => apps_of(st, &keys),
     };
     let list = Rect::new(area.x, area.y + TOP_H + 8.0, area.w, area.h - TOP_H - 8.0);
+    // Whether the page's list was already up: an app new to it fades in.
+    let listed = ui.moving_value(wid("screen.list")).is_some();
+    ui.fade(wid("screen.list"), 1.0);
     if apps.is_empty() {
         let none = match view {
             ScreenView::Today => "Nothing counted yet today",
@@ -210,14 +248,14 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         };
         ui.c.text(none, Rect::new(list.x, list.y + 20.0, list.w, 20.0), &TextStyle::body().center().color(palette::TEXT_DIM));
     } else {
-        draw_list(ui, st, area, list, &apps);
+        draw_list(ui, st, area, list, &apps, listed);
     }
     if let Some(v) = next {
         show(st, v);
     }
 }
 
-fn draw_list(ui: &mut Ui, st: &mut AppState, page: Rect, list: Rect, apps: &[(String, AppTime)]) {
+fn draw_list(ui: &mut Ui, st: &mut AppState, page: Rect, list: Rect, apps: &[(String, AppTime)], listed: bool) {
     let max_scroll = (apps.len() as f32 * ROW_H - list.h).max(0.0);
     // Only claim the wheel when there is something to scroll; otherwise the
     // app uses it to switch pages.
@@ -232,14 +270,33 @@ fn draw_list(ui: &mut Ui, st: &mut AppState, page: Rect, list: Rect, apps: &[(St
 
     ui.c.clip(list);
     // While the list glides its rows move between pixels; at rest they sit on whole pixels.
-    let snap_was = ui.c.set_text_snap(scroll == st.ui.screen_scroll);
+    let snap_was = ui.c.set_text_snap(true);
     let most = apps.first().map_or(1, |(_, a)| a.secs.max(1));
     let mut wanted = Vec::new();
+    let bar_x = list.x + list.w * 0.45;
+    let dur_w = 64.0;
+    let bar_w = (list.right() - dur_w - 10.0 - bar_x).max(0.0);
+    let base = ui.c.alpha();
     for (i, (key, a)) in apps.iter().enumerate() {
-        let y = list.y + i as f32 * ROW_H - scroll;
+        // Every row's values are kept, in sight or not: one scrolled to
+        // later isn't a new one.
+        let row = wid_n("screen.app", wid(key));
+        if listed && ui.moving_value(mkey(row, 1)).is_none() {
+            ui.jump(mkey(row, 1), 0.0);
+        }
+        let shown = ui.fade(mkey(row, 1), 1.0);
+        let at = i as f32 * ROW_H;
+        let top = ui.slide(mkey(row, 2), at);
+        let fill = ui.slide(mkey(row, 3), (bar_w * a.secs as f32 / most as f32).max(6.0).min(bar_w));
+        let lead = ui.fade(mkey(row, 4), f32::from(u8::from(i == 0)));
+        let y = list.y + top - scroll;
         if y + ROW_H <= list.y || y >= list.bottom() {
             continue;
         }
+        // A row on the move glides between pixels.
+        ui.c.set_text_snap(scroll == st.ui.screen_scroll && top == at);
+        // Dimmed while on its way: rows that cross don't pile up.
+        ui.c.set_alpha(base * shown * (1.0 - 0.6 * ((top - at).abs() / ROW_H).min(1.0)));
         let cy = y + ROW_H / 2.0;
         let icon = Rect::new(list.x, cy - ICON / 2.0, ICON, ICON);
         let got = st.screen_icons.get(key);
@@ -255,16 +312,13 @@ fn draw_list(ui: &mut Ui, st: &mut AppState, page: Rect, list: Rect, apps: &[(St
         }
         let dur = fmt_dur(a.secs);
         let dur_st = TextStyle::footnote().weight(Weight::Semibold).tabular().right();
-        let dur_w = 64.0;
         let name_x = icon.right() + 10.0;
-        let bar_x = list.x + list.w * 0.45;
-        let bar_w = (list.right() - dur_w - 10.0 - bar_x).max(0.0);
         ui.c.text(&a.name, Rect::new(name_x, y, (bar_x - 12.0 - name_x).max(0.0), ROW_H), &TextStyle::body());
         ui.c.fill_rrect(Rect::new(bar_x, cy - 3.0, bar_w, 6.0), 3.0, Color::white(0.08));
-        let fill = (bar_w * a.secs as f32 / most as f32).max(6.0).min(bar_w);
-        ui.c.fill_rrect(Rect::new(bar_x, cy - 3.0, fill, 6.0), 3.0, if i == 0 { st.accent } else { Color::white(0.45) });
+        ui.c.fill_rrect(Rect::new(bar_x, cy - 3.0, fill, 6.0), 3.0, Color::lerp(Color::white(0.45), st.accent, lead));
         ui.c.text(&dur, Rect::new(list.right() - dur_w, y, dur_w, ROW_H), &dur_st);
     }
+    ui.c.set_alpha(base);
     ui.c.set_text_snap(snap_was);
     // Fades where rows are cut off, stronger the more is hidden.
     fade_edge(ui, Rect::new(list.x, list.y, list.w, FADE_H), true, (scroll / FADE_H).min(1.0));

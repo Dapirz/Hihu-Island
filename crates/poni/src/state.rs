@@ -324,6 +324,10 @@ pub struct PageUiState {
     /// The reminder for the next event added (None: the usual, 10 minutes
     /// before; Some(None): none).
     pub cal_remind: Option<Option<u16>>,
+    /// The lead (minutes) the bell had when it was last on, for switching an
+    /// all-day one off and on (None: 10); the Tasks page's picker's too.
+    pub cal_lead: Option<u16>,
+    pub task_lead: Option<u16>,
     /// The time picked for the next event (None: all day); a time typed
     /// first in its title wins.
     pub cal_time: Option<u16>,

@@ -110,8 +110,9 @@ fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Opt
     let accent = st.accent;
     let hit = Rect::new(r.x - ROW_BLEED, r.y + 2.0, r.w + 2.0 * ROW_BLEED, r.h - 4.0);
     let resp = ui.button(wid_n("addons.row", i as u64), hit);
-    if resp.hovered || resp.pressed {
-        super::card::fill_box(ui, card, hit, 10.0, Color::white(if resp.pressed { 0.10 } else { 0.06 }));
+    let lit = ui.wash(wid_n("addons.row", i as u64), resp.hovered, false);
+    if resp.pressed || lit > 0.0 {
+        super::card::fill_box(ui, card, hit, 10.0, Color::white(if resp.pressed { 0.10 } else { 0.06 * lit }));
     }
     let cy = r.center().y;
     // Six rows sit closer: a smaller badge, the text centred in the row;
@@ -130,7 +131,8 @@ fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Opt
     ui.c.icon(icon(a), Rect::from_center(Point::new(r.x + BADGE / 2.0, cy), glyph, glyph), accent);
 
     let sw = Rect::new(r.right() - SWITCH_W, cy - SWITCH_H / 2.0, SWITCH_W, SWITCH_H);
-    crate::pages::settings::draw_switch(ui.c, sw, status.is_on(), accent);
+    let k = ui.fade(wid_n("addons.switch", i as u64), f32::from(u8::from(status.is_on())));
+    crate::pages::settings::draw_switch(ui.c, sw, k, accent);
     let edge = sw.x;
     // The size, while there is a choice to make.
     let mut text_right = edge - 16.0;

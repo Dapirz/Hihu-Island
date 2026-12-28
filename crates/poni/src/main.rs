@@ -42,6 +42,8 @@ mod idle_row;
 mod island;
 mod logo;
 #[cfg(windows)]
+mod motion;
+#[cfg(windows)]
 mod pages;
 #[cfg(windows)]
 mod pill;

@@ -213,8 +213,9 @@ fn draw_advanced(ui: &mut Ui, st: &mut AppState, r: Rect, card: Option<(Rect, f3
     let hit = Rect::new(r.x - ROW_BLEED, r.y, r.w + 2.0 * ROW_BLEED, r.h);
     let resp = ui.button(wid(ADVANCED_ID), hit);
     let lit = resp.hovered || resp.pressed;
-    if lit {
-        super::card::fill_box(ui, card, hit.inset(0.0, 1.0), 8.0, Color::white(if resp.pressed { 0.10 } else { 0.06 }));
+    let k = ui.wash(wid(ADVANCED_ID), resp.hovered, false);
+    if resp.pressed || k > 0.0 {
+        super::card::fill_box(ui, card, hit.inset(0.0, 1.0), 8.0, Color::white(if resp.pressed { 0.10 } else { 0.06 * k }));
     }
     let icon = Rect::new(r.right() - ADVANCED_ICON, r.center().y - ADVANCED_ICON / 2.0, ADVANCED_ICON, ADVANCED_ICON);
     ui.c.icon(Icon::Open, icon, if lit { palette::TEXT } else { palette::TEXT_DIM });
@@ -292,22 +293,28 @@ fn picker_padded(ui: &mut Ui, id: &str, x: f32, y: f32, h: f32, names: &[&str], 
         })
         .collect();
     ui.c.fill_rrect(Rect::new(x, y, cx + SEG_INSET - x, h), h / 2.0, palette::SURFACE);
+    // The lift slides to the choice picked (kept from the picker's left
+    // edge, so a picker that moves takes it along).
+    if let Some(cell) = cells.get(sel) {
+        let base = wid(id);
+        let lx = ui.slide(crate::motion::mkey(base, 3), cell.x - x);
+        let lw = ui.slide(crate::motion::mkey(base, 4), cell.w);
+        ui.c.fill_rrect(Rect::new(x + lx, cell.y, lw, inner_h), inner_h / 2.0, Color::white(0.16));
+    }
     let mut picked = None;
     for (i, (name, cell)) in names.iter().zip(&cells).enumerate() {
         let color = if i == sel {
-            ui.c.fill_rrect(*cell, inner_h / 2.0, Color::white(0.16));
             palette::TEXT
         } else {
             let resp = ui.button(wid_n(id, i as u64), Rect::new(cell.x, y, cell.w, h));
             if resp.clicked {
                 picked = Some(i);
             }
-            if resp.pressed || resp.hovered {
-                ui.c.fill_rrect(*cell, inner_h / 2.0, Color::white(if resp.pressed { 0.10 } else { 0.06 }));
-                palette::TEXT
-            } else {
-                palette::TEXT_DIM
+            let k = ui.wash(wid_n(id, i as u64), resp.hovered, false);
+            if resp.pressed || k > 0.0 {
+                ui.c.fill_rrect(*cell, inner_h / 2.0, Color::white(if resp.pressed { 0.10 } else { 0.06 * k }));
             }
+            Color::lerp(palette::TEXT_DIM, palette::TEXT, if resp.pressed { 1.0 } else { k })
         };
         ui.c.text(name, *cell, &st.color(color).center());
     }
@@ -340,22 +347,32 @@ pub(crate) fn switch_row(ui: &mut Ui, id: u64, r: Rect, label: &str, on: Option<
 fn switch_row_on(ui: &mut Ui, id: u64, r: Rect, label: &str, on: Option<bool>, accent: Color, card: Option<(Rect, f32)>) -> bool {
     let hit = Rect::new(r.x - ROW_BLEED, r.y, r.w + 2.0 * ROW_BLEED, r.h);
     let resp = if on.is_some() { ui.button(id, hit) } else { Default::default() };
-    if resp.hovered || resp.pressed {
-        super::card::fill_box(ui, card, hit.inset(0.0, 1.0), 8.0, Color::white(if resp.pressed { 0.10 } else { 0.06 }));
+    let lit = ui.wash(id, resp.hovered, false);
+    if resp.pressed || lit > 0.0 {
+        super::card::fill_box(ui, card, hit.inset(0.0, 1.0), 8.0, Color::white(if resp.pressed { 0.10 } else { 0.06 * lit }));
     }
     let sw = Rect::new(r.right() - SWITCH_W, r.center().y - SWITCH_H / 2.0, SWITCH_W, SWITCH_H);
     ui.c.text(label, Rect::new(r.x, r.y, (sw.x - 10.0 - r.x).max(0.0), r.h), &TextStyle::body());
     let alpha = if on.is_some() { 1.0 } else { 0.5 };
-    ui.c.with_alpha(alpha, |c| draw_switch(c, sw, on == Some(true), accent));
+    // Not yet known isn't kept: the first state read is there at once.
+    let k = on.map_or(0.0, |on| ui.fade(crate::motion::mkey(id, 2), f32::from(u8::from(on))));
+    ui.c.with_alpha(alpha, |c| draw_switch(c, sw, k, accent));
     resp.clicked
 }
 
-/// A switch's track and knob (also the Add-ons page's).
-pub(crate) fn draw_switch(c: &mut crate::gfx::Canvas, r: Rect, on: bool, accent: Color) {
-    c.fill_rrect(r, r.h / 2.0, if on { accent } else { palette::TRACK });
+/// A switch `k` of the way on (0 off, 1 on; also the Add-ons page's and the
+/// Settings window's): the knob slides across and the track takes the accent
+/// as it goes.
+pub(crate) fn draw_switch(c: &mut crate::gfx::Canvas, r: Rect, k: f32, accent: Color) {
+    let k = k.clamp(0.0, 1.0);
+    c.fill_rrect(r, r.h / 2.0, palette::TRACK.mul_alpha(1.0 - k));
+    if k > 0.0 {
+        c.fill_rrect(r, r.h / 2.0, accent.mul_alpha(k));
+    }
     let d = r.h - 2.0 * KNOB_INSET;
-    let x = if on { r.right() - KNOB_INSET - d / 2.0 } else { r.x + KNOB_INSET + d / 2.0 };
-    c.fill_circle(Point::new(x, r.center().y), d / 2.0, palette::ON_ACCENT);
+    let x0 = r.x + KNOB_INSET + d / 2.0;
+    let x1 = r.right() - KNOB_INSET - d / 2.0;
+    c.fill_circle(Point::new(x0 + (x1 - x0) * k, r.center().y), d / 2.0, palette::ON_ACCENT);
 }
 
 #[cfg(test)]

@@ -549,10 +549,11 @@ pub(crate) fn push_media(st: &mut AppState, c: MediaCmd) {
 pub(crate) fn cover_button(ui: &mut Ui, r: Rect, scale: f32, radius: f32) -> bool {
     let rr = Rect::from_center(r.center(), r.w * scale, r.h * scale);
     let resp = ui.button(wid("media_cover"), rr);
-    if resp.hovered {
-        let k = if resp.pressed { 0.16 } else { 0.08 };
+    let lit = ui.wash(wid("media_cover"), resp.hovered, resp.pressed);
+    if lit > 0.0 {
+        let k = if resp.pressed { 0.16 } else { 0.08 * lit };
         ui.c.fill_rrect(rr, radius, Color::white(k));
-        ui.c.stroke_rrect(rr, radius, Color::white(0.30), 1.0);
+        ui.c.stroke_rrect(rr, radius, Color::white(0.30 * lit), 1.0);
     }
     resp.clicked
 }

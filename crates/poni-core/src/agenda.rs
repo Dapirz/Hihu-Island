@@ -272,6 +272,26 @@ pub fn remind_label(r: Option<u16>) -> String {
     }
 }
 
+/// What the bell says: with no time set the reminder comes at [`MORNING`]
+/// whatever its lead, so it says that time.
+pub fn bell_label(r: Option<u16>, timed: bool) -> String {
+    match r {
+        Some(_) if !timed => fmt_time(MORNING),
+        r => remind_label(r),
+    }
+}
+
+/// The bell clicked: with a time, the next of [`REMINDERS`]; all day, only
+/// off and on again, with the `lead` kept for when a time is set.
+pub fn next_remind(r: Option<u16>, timed: bool, lead: u16) -> Option<u16> {
+    if timed {
+        let i = REMINDERS.iter().position(|x| *x == r).unwrap_or(0);
+        REMINDERS[(i + 1) % REMINDERS.len()]
+    } else {
+        r.is_none().then_some(lead)
+    }
+}
+
 /// "09:30 Rapat tim" (or "9.30 …"): the time at the start of what's typed,
 /// and the rest as the title.
 pub fn split_time(text: &str) -> (Option<u16>, &str) {
@@ -570,6 +590,20 @@ mod tests {
         // After it: the birthday's morning tomorrow, at 07:00 (an all-day event).
         assert_eq!(a.next_reminder(day + 9 * 60), Some(day + 1440 + MORNING as i64));
         assert_eq!(fmt_time(570), "09:30");
+    }
+
+    #[test]
+    fn an_all_day_bell_says_the_morning_and_keeps_its_lead() {
+        assert_eq!(bell_label(Some(10), false), "07:00");
+        assert_eq!(bell_label(Some(0), false), "07:00");
+        assert_eq!(bell_label(None, false), "Off");
+        assert_eq!(bell_label(Some(10), true), "10m");
+        // All day: off and on, the lead back as it was.
+        assert_eq!(next_remind(Some(30), false, 30), None);
+        assert_eq!(next_remind(None, false, 30), Some(30));
+        // With a time: round the choices.
+        assert_eq!(next_remind(None, true, 30), Some(0));
+        assert_eq!(next_remind(Some(60), true, 30), None);
     }
 
     #[test]

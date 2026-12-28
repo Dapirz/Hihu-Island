@@ -285,13 +285,8 @@ fn draw_row(
     let resp = if vis.h >= 8.0 { ui.button(wid_n("clip.row", key), vis) } else { Resp::default() };
     let mut action = if resp.clicked { Some(RowAction::Copy(i)) } else { None };
 
-    let bg = if resp.pressed {
-        Color::white(0.13)
-    } else if resp.hovered {
-        palette::SURFACE
-    } else {
-        Color::white(0.0)
-    };
+    let lit = ui.wash(wid_n("clip.row", key), resp.hovered, false);
+    let bg = if resp.pressed { Color::white(0.13) } else { palette::SURFACE.mul_alpha(lit) };
     // The bottom row's background meets the card's rounded corners in Pill.
     if bg.a > 0.0 {
         fill_box(ui, card, bg_r, ROW_RADIUS, bg);

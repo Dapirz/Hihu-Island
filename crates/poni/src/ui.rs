@@ -7,6 +7,7 @@
 
 use crate::gfx::{Canvas, TextStyle, Weight};
 use crate::icons::Icon;
+use crate::motion::{self, mkey, MOVE, WASH};
 use poni_core::geom::{palette, Color, Point, Rect};
 
 pub type WidgetId = u64;
@@ -156,6 +157,9 @@ pub struct Ui<'a, 'g> {
     pub hits: &'a mut Vec<Hit>,
     /// Monotonic seconds.
     pub now: f64,
+    /// Highlights, rows and cross-fades ease (the open island's frame);
+    /// otherwise, as on a ghost or in the Settings window, all is where it goes.
+    pub moves: bool,
     repaint: bool,
     animating: bool,
     live: bool,
@@ -164,7 +168,77 @@ pub struct Ui<'a, 'g> {
 
 impl<'a, 'g> Ui<'a, 'g> {
     pub fn new(c: &'a mut Canvas<'g>, input: &'a mut Input, hits: &'a mut Vec<Hit>, now: f64) -> Self {
-        Self { c, input, hits, now, repaint: false, animating: false, live: false, wants_focus: None }
+        Self { c, input, hits, now, moves: false, repaint: false, animating: false, live: false, wants_focus: None }
+    }
+
+    fn motion<R>(&mut self, f: impl FnOnce(&mut motion::Motion) -> R) -> R {
+        let (out, moving) = motion::island(|m| {
+            let was = std::mem::take(&mut m.moving);
+            let out = f(m);
+            let moving = m.moving;
+            m.moving |= was;
+            (out, moving)
+        });
+        self.animating |= moving;
+        out
+    }
+
+    /// A position or size (DIPs) on its way to `target`: the first time it's
+    /// asked for, already there ([`crate::motion`]).
+    pub fn slide(&mut self, key: u64, target: f32) -> f32 {
+        if !self.moves {
+            return target;
+        }
+        self.motion(|m| m.slide(key, target, MOVE))
+    }
+
+    /// The same for a 0..1 value: an opacity, a switch's way across.
+    pub fn fade(&mut self, key: u64, target: f32) -> f32 {
+        if !self.moves {
+            return target;
+        }
+        self.motion(|m| m.fade(key, target, MOVE))
+    }
+
+    /// Put `key` at `value` now.
+    pub fn jump(&mut self, key: u64, value: f32) {
+        if self.moves {
+            motion::island(|m| m.jump(key, value));
+        }
+    }
+
+    /// Where `key` is, if it's kept.
+    pub fn moving_value(&self, key: u64) -> Option<f32> {
+        motion::island(|m| m.value(key)).filter(|_| self.moves)
+    }
+
+    /// How lit widget `id`'s hover wash is (0..1): it fades in and out, and a
+    /// press lights it at once.
+    pub fn wash(&mut self, id: WidgetId, hovered: bool, pressed: bool) -> f32 {
+        let key = mkey(id, 1);
+        if !self.moves {
+            return f32::from(u8::from(hovered || pressed));
+        }
+        if pressed {
+            self.jump(key, 1.0);
+            return 1.0;
+        }
+        self.motion(|m| m.fade(key, f32::from(u8::from(hovered)), WASH))
+    }
+
+    /// `text` at `key` cross-faded when `stamp` changes: what it replaces
+    /// while that shows, and how far the new one is in.
+    pub fn swap(&mut self, key: u64, stamp: u64, text: &str) -> (Option<String>, f32) {
+        if !self.moves {
+            return (None, 1.0);
+        }
+        self.motion(|m| m.swap(key, stamp, text, MOVE))
+    }
+
+    /// The opacity for content that just took other content's place (when
+    /// `stamp` changed): from faint to full, never gone, so it's read at once.
+    pub fn arrive(&mut self, key: u64, stamp: u64) -> f32 {
+        0.2 + 0.8 * self.swap(key, stamp, "").1
     }
 
     /// Ask for one more frame (e.g. after a state change).
@@ -233,13 +307,8 @@ impl<'a, 'g> Ui<'a, 'g> {
     /// Round icon button with hover/pressed background.
     pub fn icon_button(&mut self, id: WidgetId, r: Rect, icon: Icon, color: Color, icon_size: f32) -> Resp {
         let resp = self.button(id, r);
-        let bg = if resp.pressed {
-            palette::SURFACE_PRESSED
-        } else if resp.hovered {
-            palette::SURFACE_HOVER
-        } else {
-            Color::white(0.0)
-        };
+        let k = self.wash(id, resp.hovered, resp.pressed);
+        let bg = if resp.pressed { palette::SURFACE_PRESSED } else { palette::SURFACE_HOVER.mul_alpha(k) };
         if bg.a > 0.0 {
             self.c.fill_rrect(r, r.h.min(r.w) / 2.0, bg);
         }
@@ -262,23 +331,16 @@ impl<'a, 'g> Ui<'a, 'g> {
     pub fn pill(&mut self, id: WidgetId, r: Rect, label: &str, icon: Option<Icon>, style: PillStyle) -> Resp {
         let resp = self.button(id, r);
         let small = r.h <= 30.0;
+        let k = self.wash(id, resp.hovered, resp.pressed);
+        let neutral = if resp.pressed { Color::white(0.22) } else { Color::lerp(palette::SURFACE, Color::white(0.15), k) };
         let (fill, text) = match style {
-            PillStyle::Utility => {
-                let f = if resp.pressed { Color::white(0.22) } else if resp.hovered { Color::white(0.15) } else { palette::SURFACE };
-                (f, if resp.hovered || resp.pressed { palette::TEXT } else { palette::TEXT_DIM })
-            }
-            PillStyle::Neutral => {
-                let f = if resp.pressed { Color::white(0.22) } else if resp.hovered { Color::white(0.15) } else { palette::SURFACE };
-                (f, palette::TEXT)
-            }
+            PillStyle::Utility => (neutral, Color::lerp(palette::TEXT_DIM, palette::TEXT, k)),
+            PillStyle::Neutral => (neutral, palette::TEXT),
             PillStyle::Primary(c) => {
-                let a = if resp.pressed { 0.36 } else if resp.hovered { 0.28 } else { 0.20 };
+                let a = if resp.pressed { 0.36 } else { 0.20 + 0.08 * k };
                 (c.with_alpha(a), c)
             }
-            PillStyle::UtilityAccent(c) => {
-                let f = if resp.pressed { Color::white(0.22) } else if resp.hovered { Color::white(0.15) } else { palette::SURFACE };
-                (f, c)
-            }
+            PillStyle::UtilityAccent(c) => (neutral, c),
         };
         self.c.fill_rrect(r, r.h / 2.0, fill);
         let (size, isz) = if small { (crate::gfx::ts::FOOTNOTE, 13.0) } else { (crate::gfx::ts::BODY, 14.0) };

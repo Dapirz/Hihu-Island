@@ -10,9 +10,9 @@ use crate::{aurora, edge};
 const GLASS_COPY_MARGIN: f32 = 40.0;
 
 /// How long outgoing content takes to fade (seconds).
-const OUTGOING_FADE: f64 = 0.14;
+const OUTGOING_FADE: f64 = 0.105;
 /// Page switch cross-fade duration (seconds).
-const PAGE_SWITCH: f64 = 0.26;
+const PAGE_SWITCH: f64 = 0.195;
 /// Collapsed pill growth (w, h, radius) while the pointer is on it.
 const HOVER_LIFT: (f32, f32, f32) = (12.0, 4.0, 2.0);
 /// Incoming content starts at this scale and this many DIPs up, and
@@ -336,6 +336,8 @@ impl App {
             Ground::Flat(tinted(palette::ISLAND, self.tint))
         };
         self.gfx.set_ground(ground);
+        // The pages' washes, rows and cross-fades step with this frame.
+        crate::motion::island_begin(now, !self.st.settings.page_motion || self.st.power.saver);
         let (repaint, anim, focus, ui_live) = match self.gfx.begin(dirty) {
             Ok(mut canvas) => {
                 if self.expanded && !canvas.on_gpu() {
@@ -407,7 +409,7 @@ impl App {
                         canvas.layered(old_body, alpha, xf, |c| {
                             let mut ghost_input = Input::default();
                             let mut ghost_hits = Vec::new();
-                            draw_content(c, &mut ghost_input, &mut ghost_hits, st, m, old_body, old_body, None, now);
+                            draw_content(c, &mut ghost_input, &mut ghost_hits, st, m, old_body, old_body, None, now, false);
                         });
                     }
                 }
@@ -419,9 +421,9 @@ impl App {
                     let drop_by = if floating { pill::motion::CONTENT_DROP } else { CONTENT_DROP };
                     let xf = grow * Matrix3x2::translation(0.0, -drop_by * (1.0 - content_alpha));
                     let (input, st) = (&mut self.input, &mut self.st);
-                    canvas.layered(union_rect(lay, body), content_alpha, xf, |c| draw_content(c, input, &mut hits, st, mode, lay, body, transition, now))
+                    canvas.layered(union_rect(lay, body), content_alpha, xf, |c| draw_content(c, input, &mut hits, st, mode, lay, body, transition, now, true))
                 } else {
-                    draw_content(&mut canvas, &mut self.input, &mut hits, &mut self.st, mode, lay, body, transition, now)
+                    draw_content(&mut canvas, &mut self.input, &mut hits, &mut self.st, mode, lay, body, transition, now, true)
                 };
                 wheel_left = self.input.wheel;
                 if morphing {
@@ -738,6 +740,7 @@ fn draw_content(
     body: Rect,
     transition: Option<pages::PageTransition>,
     now: f64,
+    moves: bool,
 ) -> (bool, bool, Option<bool>, bool) {
     // The closed island at another size (Settings > Island > Size when
     // closed): its content lays out at its own size and draws scaled about
@@ -757,6 +760,7 @@ fn draw_content(
         c.scale_about(pivot, k);
         let out = {
             let mut ui = Ui::new(c, input, hits, now);
+            ui.moves = moves;
             activities::draw(&mut ui, st, &mode, own);
             (ui.repaint_requested(), ui.anim_requested(), ui.focus_request(), ui.live_requested())
         };
@@ -769,6 +773,7 @@ fn draw_content(
         return out;
     }
     let mut ui = Ui::new(c, input, hits, now);
+    ui.moves = moves;
     match mode {
         Mode::Expanded(page) => pages::draw_expanded(&mut ui, st, lay, page, transition),
         _ => activities::draw(&mut ui, st, &mode, body),

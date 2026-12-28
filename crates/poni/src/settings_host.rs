@@ -36,9 +36,6 @@ pub struct SettingsWindow {
     pub tracking: bool,
     /// Light or dark, as Windows' apps were when it opened or last changed.
     light: bool,
-    /// Windows asks for less motion (Settings › Accessibility › Animation
-    /// effects off): everything lands at once.
-    reduce: bool,
 }
 
 impl Drop for SettingsWindow {
@@ -121,7 +118,7 @@ impl SettingsWindow {
             }
         };
         let light = crate::services::apps_use_light_theme();
-        Ok(SettingsWindow { hwnd, gfx, view: View::new(section), at: (x, y), dpi, card_h, tracking: false, light, reduce: animations_off() })
+        Ok(SettingsWindow { hwnd, gfx, view: View::new(section), at: (x, y), dpi, card_h, tracking: false, light })
     }
 
     pub fn scale(&self) -> f32 {
@@ -136,11 +133,10 @@ impl SettingsWindow {
         }
     }
 
-    /// Windows' apps switched between light and dark, or animation effects
-    /// on or off (or may have): read them again.
+    /// Windows' apps switched between light and dark (or may have): read it
+    /// again.
     pub fn refresh_mode(&mut self) {
         self.set_light(crate::services::apps_use_light_theme());
-        self.reduce = animations_off();
     }
 
     /// Draw light or dark from now on (the self-test picks).
@@ -183,7 +179,7 @@ impl SettingsWindow {
         if capture {
             self.gfx.request_capture(full);
         }
-        let frame = Frame { card: self.card(), still: capture || self.reduce };
+        let frame = Frame { card: self.card(), still: capture || !st.settings.page_motion || st.power.saver };
         let part = only.filter(|_| !capture && !self.gfx.draws_all()).map(|r| crate::gfx::px_rect(r, self.scale(), 1, w, h));
         // A glide's frame draws over exactly the pixels it cleared: whole
         // pixels, one more round what moves.
@@ -261,13 +257,6 @@ pub(crate) unsafe fn take_keyboard(hwnd: HWND) {
     }
 }
 
-/// Windows' Animation effects are off (Settings › Accessibility › Visual effects).
-fn animations_off() -> bool {
-    let mut on = windows::Win32::Foundation::BOOL(1);
-    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
-    read.is_ok() && !on.as_bool()
-}
-
 // ---------------------------------------------------------------- self-test
 
 /// What filming the window found (self-test).
@@ -311,10 +300,11 @@ pub fn film(st: &mut AppState, work: RECT, dpi: u32, hz: f64, mut on_frame: impl
     let mut parts = SettingsWindow::new(short, dpi, Section::General)?;
     let mut whole = SettingsWindow::new(short, dpi, Section::General)?;
     for w in [&mut parts, &mut whole] {
-        // The motion itself is filmed, whatever Windows' animation effects say.
-        w.reduce = false;
         w.light = false;
     }
+    // The motion itself is filmed.
+    let motion_was = (st.settings.page_motion, st.power.saver);
+    (st.settings.page_motion, st.power.saver) = (true, false);
     let sounds = crate::settings_window::row_id(Section::General, st, Key::Sounds);
     let island = crate::settings_window::nav_id(st, Section::Island);
     // The person's part, in 144ths of a second from the start.
@@ -394,6 +384,7 @@ pub fn film(st: &mut AppState, work: RECT, dpi: u32, hz: f64, mut on_frame: impl
         on_frame(f, w_px, h_px, &shown_a, drew);
     }
     crate::clock::hold(None);
+    (st.settings.page_motion, st.power.saver) = motion_was;
     film.partial_ms.sort_by(f64::total_cmp);
     Ok(film)
 }

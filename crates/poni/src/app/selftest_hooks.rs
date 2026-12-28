@@ -130,7 +130,12 @@ impl App {
             Some(c) => self.tint == (c, 1.0),
             None => self.tint.1 == 0.0,
         };
-        self.island.settled() && self.target_mode() == self.mode && self.page_anim.is_none() && self.outgoing.is_none() && !self.glass_moving && tinted
+        !crate::motion::island_moving() && self.island.settled() && self.target_mode() == self.mode && self.page_anim.is_none() && self.outgoing.is_none() && !self.glass_moving && tinted
+    }
+
+    /// Self-test: draw one frame now, without capturing it.
+    pub fn selftest_frame(&mut self) {
+        self.frame(&mut Vec::new(), None);
     }
 
     /// Self-test: the frame just drawn left the frame clock running, so

@@ -167,9 +167,14 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         submit(ui, st, &mut anim, day_start);
     }
 
-    // ---- The month to pick the due day from, in the list's place.
+    // ---- The month to pick the due day from, in the list's place. Whichever
+    // takes the other's place fades in.
+    let base = ui.c.alpha();
+    let k = ui.arrive(wid("tasks.panel"), u64::from(st.ui.task_pick_month.is_some()));
+    ui.c.set_alpha(base * k);
     if let Some(month) = st.ui.task_pick_month {
         draw_due_picker(ui, st, Rect::new(area.x, area.y + LIST_TOP, area.w, HEIGHT - LIST_TOP), today, month);
+        ui.c.set_alpha(base);
         anim.last_draw = now;
         ANIM.with(|c| c.set(anim));
         return;
@@ -282,6 +287,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         draw_footer(ui, st, footer_r, day_start, full, &mut anim, undo_id);
     }
 
+    ui.c.set_alpha(base);
     anim.appeared.retain(|_, t0| now - *t0 < APPEAR_S);
     if anim.toggled.is_some_and(|(_, t0)| now - t0 >= POP_S) {
         anim.toggled = None;
@@ -422,10 +428,11 @@ fn due_label(st: &AppState, id: u64) -> Option<(String, Color)> {
 fn draw_row(ui: &mut Ui, row: Rect, hit: Rect, view: Rect, id: u64, done: bool, text: &str, pop: Option<f32>, due: Option<(String, Color)>) -> RowAction {
     let mut action = RowAction::None;
     let resp = ui.button(wid_n("tasks.row", id), hit);
+    let k = ui.wash(wid_n("tasks.row", id), resp.hovered, false);
     if resp.pressed {
         ui.c.fill_rrect(row, 9.0, palette::SURFACE_HOVER);
-    } else if resp.hovered {
-        ui.c.fill_rrect(row, 9.0, palette::SURFACE);
+    } else if k > 0.0 {
+        ui.c.fill_rrect(row, 9.0, palette::SURFACE.mul_alpha(k));
     }
     if resp.clicked {
         action = RowAction::Toggle;
@@ -600,8 +607,9 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
         let cell = Rect::new(grid.x + col as f32 * PICK_CELL_W, top + row * PICK_CELL_H, PICK_CELL_W, PICK_CELL_H);
         let open = day >= today && day <= today + MAX_DUE_DAYS;
         let resp = ui.button(wid_n("tasks.pick.day", i as u64), cell);
-        if open && resp.hovered && Some(day) != picked {
-            ui.c.fill_circle(cell.center(), radius, palette::SURFACE_HOVER);
+        let k = ui.wash(wid_n("tasks.pick.wash", day as u64), open && resp.hovered && Some(day) != picked, false);
+        if k > 0.0 {
+            ui.c.fill_circle(cell.center(), radius, palette::SURFACE_HOVER.mul_alpha(k));
         }
         if open && resp.clicked {
             chose = Some(day);
@@ -682,14 +690,14 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
     }
     // The reminder.
     let remind = st.ui.task_remind;
-    let rlabel = poni_core::agenda::remind_label(remind);
+    let timed = st.ui.task_time.is_some();
+    let rlabel = poni_core::agenda::bell_label(remind, timed);
     let rw = ui.pill_width(&rlabel, true, true);
     let rr = Rect::new(x, row_y(1.0), rw, PILL_SMALL);
     let rstyle = if remind.is_some() { PillStyle::UtilityAccent(st.accent) } else { PillStyle::Utility };
     if ui.pill(wid("tasks.pick.remind"), rr, &rlabel, Some(Icon::Bell), rstyle).clicked {
-        let all = poni_core::agenda::REMINDERS;
-        let i = all.iter().position(|x| *x == remind).unwrap_or(0);
-        st.ui.task_remind = all[(i + 1) % all.len()];
+        st.ui.task_lead = remind.or(st.ui.task_lead);
+        st.ui.task_remind = poni_core::agenda::next_remind(remind, timed, st.ui.task_lead.unwrap_or(10));
         if st.ui.task_due.is_none() {
             st.ui.task_due = Some(today);
         }

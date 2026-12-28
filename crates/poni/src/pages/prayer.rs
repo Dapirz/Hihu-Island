@@ -123,6 +123,15 @@ pub fn next_wake(st: &AppState) -> Option<f64> {
 }
 
 pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
+    // The times and the place picker fade in as one takes the other's place.
+    let base = ui.c.alpha();
+    let k = ui.arrive(wid("prayer.view"), u64::from(st.prayer.picking));
+    ui.c.set_alpha(base * k);
+    draw_view(ui, st, area);
+    ui.c.set_alpha(base);
+}
+
+fn draw_view(ui: &mut Ui, st: &mut AppState, area: Rect) {
     // Open before the add-on is ready: the last open tab at start, while its
     // files are checked, or one that isn't here yet.
     if !st.prayer_on() {
@@ -503,8 +512,10 @@ fn picker(ui: &mut Ui, st: &mut AppState, area: Rect) {
         let (label, prov) = (&place.label, &place.prov);
         let r = Rect::new(area.x + (i / 4) as f32 * (col_w + 16.0), top + (i % 4) as f32 * RESULT_H, col_w, RESULT_H);
         let b = ui.button(wid_n("prayer.result", i as u64), Rect::new(r.x - 8.0, r.y, r.w + 8.0, r.h));
-        if b.hovered || b.pressed {
-            super::card::fill_box(ui, card, Rect::new(r.x - 8.0, r.y, r.w + 8.0, r.h), 8.0, Color::white(if b.pressed { 0.10 } else { 0.06 }));
+        // By the place, not the row: typing changes what's in it.
+        let lit = ui.wash(wid(label) ^ wid(prov), b.hovered, false);
+        if b.pressed || lit > 0.0 {
+            super::card::fill_box(ui, card, Rect::new(r.x - 8.0, r.y, r.w + 8.0, r.h), 8.0, Color::white(if b.pressed { 0.10 } else { 0.06 * lit }));
         }
         let lw = ui.c.measure(label, &TextStyle::body(), 400.0).0.ceil();
         ui.c.text(label, Rect::new(r.x, r.y, lw.min(r.w) + 2.0, r.h), &TextStyle::body());
@@ -531,9 +542,10 @@ fn point_result(ui: &mut Ui, st: &mut AppState, area: Rect, top: f32, point: (f6
     let r = Rect::new(area.x, top, area.w, RESULT_H);
     let wash = Rect::new(r.x - 8.0, r.y, r.w + 8.0, r.h);
     let b = ui.button(wid("prayer.point"), wash);
-    if b.hovered || b.pressed {
+    let lit = ui.wash(wid("prayer.point"), b.hovered, false);
+    if b.pressed || lit > 0.0 {
         let card = super::card::pill_card(st, area);
-        super::card::fill_box(ui, card, wash, 8.0, Color::white(if b.pressed { 0.10 } else { 0.06 }));
+        super::card::fill_box(ui, card, wash, 8.0, Color::white(if b.pressed { 0.10 } else { 0.06 * lit }));
     }
     let label = "Exact point";
     let lw = ui.c.measure(label, &TextStyle::body(), r.w).0.ceil();

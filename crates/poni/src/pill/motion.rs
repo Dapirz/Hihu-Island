@@ -18,26 +18,26 @@ use poni_core::geom::{Point, Rect};
 /// first stretches into a wider capsule, then drops into the card, and both
 /// overshoot about 3 % and settle, like a drop finding its shape. The window
 /// leaves 5 % for overshoot, so this is as far as they may go.
-pub const GROW_W: (f32, f32) = (500.0, 32.5); // zeta 0.73
-pub const GROW_H: (f32, f32) = (250.0, 23.0); // zeta 0.73
+pub const GROW_W: (f32, f32) = (888.9, 43.33); // zeta 0.73
+pub const GROW_H: (f32, f32) = (444.4, 30.67); // zeta 0.73
 /// Shrinking, the height leads (the card flattens into a wide capsule) and
 /// the width gathers last: the grow played backwards. A little under
 /// critical damping for a quick finish, and the island lands on its size:
 /// a shrinking axis is never let below its target ([`crate::island::Island::step`]),
 /// so the pill never squashes, even when a morph turns around mid-flight.
-pub const SHRINK_W: (f32, f32) = (400.0, 36.0); // zeta 0.90
-pub const SHRINK_H: (f32, f32) = (560.0, 43.0); // zeta 0.91
+pub const SHRINK_W: (f32, f32) = (711.1, 48.0); // zeta 0.90
+pub const SHRINK_H: (f32, f32) = (995.6, 57.33); // zeta 0.91
 /// Corners, critically damped (they never wobble). Growing, they round out
 /// at once, so the card grows round, never boxy. Shrinking, they stay round
 /// while the card gathers; a corner is never drawn rounder than half the
 /// height, so the card turns into a capsule as soon as it's thin enough and
 /// gathers into the pill as one.
-pub const RADIUS_GROW: (f32, f32) = (1200.0, 69.3); // critical
-pub const RADIUS_SHRINK: (f32, f32) = (150.0, 24.5); // critical
+pub const RADIUS_GROW: (f32, f32) = (2133.3, 92.4); // critical
+pub const RADIUS_SHRINK: (f32, f32) = (266.7, 32.67); // critical
 /// The gap: the island drops off the edge when Pill is picked and rises
 /// back onto it when another theme is; the hover sink too. Critically
-/// damped, so it never pokes above the edge or bobs (tau about 58 ms).
-pub const TOP: (f32, f32) = (300.0, 34.6); // critical
+/// damped, so it never pokes above the edge or bobs (tau about 43 ms).
+pub const TOP: (f32, f32) = (533.3, 46.13); // critical
 
 /// Incoming content drops this many DIPs as it fades in. Classic drops 6,
 /// out of the bezel; a floating island has no bezel to come out of, so its

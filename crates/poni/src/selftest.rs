@@ -1372,6 +1372,9 @@ struct Report {
 // ---------------------------------------------------------------- driver
 
 enum Phase {
+    /// After the scenes and their pictures: the open island's easing
+    /// (`SelfTest::motion_checks`).
+    Motion,
     /// Record one transition frame by frame (PONI_SELFTEST_ANIM=1).
     Anim { seq: usize },
     /// Record the media pill playing, then paused (PONI_SELFTEST_LOOP=1).
@@ -1719,7 +1722,7 @@ impl SelfTest {
         if elapsed > SCENE_DEADLINE
             && !matches!(
                 self.phase,
-                Phase::Finish { .. } | Phase::Done(_) | Phase::Anim { .. } | Phase::Loop | Phase::Scroll | Phase::Rests { .. }
+                Phase::Finish { .. } | Phase::Done(_) | Phase::Motion | Phase::Anim { .. } | Phase::Loop | Phase::Scroll | Phase::Rests { .. }
             )
         {
             let at = match &self.phase {
@@ -1739,6 +1742,10 @@ impl SelfTest {
         }
 
         match self.phase {
+            Phase::Motion => {
+                self.motion_checks(app);
+                self.phase = self.after_motion(clock::mono());
+            }
             Phase::Anim { seq } => {
                 self.record_anim(app, seq);
                 self.phase = if seq + 1 < ANIMS.len() {
@@ -2116,6 +2123,14 @@ impl SelfTest {
     }
 
     fn after_scenes(&self, now: f64) -> Phase {
+        if self.rests_only {
+            self.after_motion(now)
+        } else {
+            Phase::Motion
+        }
+    }
+
+    fn after_motion(&self, now: f64) -> Phase {
         if self.anim {
             Phase::Anim { seq: 0 }
         } else if self.media_loop {
@@ -2125,6 +2140,88 @@ impl SelfTest {
         } else {
             Phase::Finish { since: now }
         }
+    }
+
+    /// The open island's easing: after a day change on Screen time, a month
+    /// change on Today and a pointer coming onto a button, frames stop within
+    /// half a second. Each is timed frame by frame, and the first two are
+    /// pictured half way (`motion-*.png`). Blocks the UI thread for a few
+    /// seconds, as [`Self::record_anim`] does.
+    fn motion_checks(&mut self, app: &mut App) {
+        // Through the setting itself: Smooth pages on eases, off lands in one
+        // frame. Neither reads Windows' Animation effects.
+        for eases in [true, false] {
+            self.motion_check(app, eases, "screentime-day", Scene::ScreenToday, true, |app| {
+                let t = app.st.local;
+                app.st.ui.screen_view = ScreenView::Day(poni_core::datetime::days_from_civil(t.year, t.month, t.day) - 3);
+            });
+            self.motion_check(app, eases, "today-month", Scene::Page(PageKind::Today), true, |app| {
+                let (y, m) = (app.st.local.year, app.st.local.month);
+                app.st.ui.cal_month = Some(if m == 12 { (y + 1, 1) } else { (y, m + 1) });
+            });
+            self.motion_check(app, eases, "hover", Scene::Page(PageKind::Today), false, |app| {
+                let at = app.selftest_hit_center(wid("today.next"));
+                app.selftest_hover(at);
+            });
+        }
+    }
+
+    fn motion_check(&mut self, app: &mut App, eases: bool, name: &str, scene: Scene, picture: bool, change: impl FnOnce(&mut App)) {
+        let wait = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+        self.apply(app, scene);
+        app.selftest_hover(None);
+        app.st.settings.page_motion = eases;
+        let picture = picture && eases;
+        // Nothing else moving on the page.
+        app.st.media = None;
+        app.st.lyrics = LyricsState::default();
+        app.st.pomodoro.run = RunState::Idle;
+        app.st.ui.cal_month = None;
+        let t = Instant::now();
+        while t.elapsed().as_secs_f64() < 3.0 {
+            app.selftest_frame();
+            if app.selftest_settled() && !app.selftest_frames_wanted() && t.elapsed().as_millis() > 300 {
+                break;
+            }
+            wait(16);
+        }
+        change(app);
+        let start = Instant::now();
+        let (mut frames, mut taken, mut stopped) = (Vec::new(), false, None);
+        // The first frame after the change: still moving, or already there.
+        app.selftest_frame();
+        frames.push(start.elapsed().as_secs_f64() * 1000.0);
+        let moved = crate::motion::island_moving();
+        while start.elapsed().as_secs_f64() < 2.0 {
+            if picture && !taken && frames.len() >= 2 && start.elapsed().as_millis() >= 50 {
+                let (w, h, px, _) = app.selftest_capture();
+                taken = true;
+                let scale = self.scale;
+                self.queue_write(&format!("motion-{name}"), w, h, px, scale, None);
+            } else {
+                let t = Instant::now();
+                app.selftest_frame();
+                frames.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            if !crate::motion::island_moving() && !app.selftest_frames_wanted() && frames.len() > 1 {
+                stopped = Some(start.elapsed().as_secs_f64() * 1000.0);
+                break;
+            }
+            wait(10);
+        }
+        let worst = frames.iter().copied().fold(0.0, f64::max);
+        let average = frames.iter().sum::<f64>() / frames.len().max(1) as f64;
+        let ok = moved == eases && stopped.is_some_and(|ms| ms <= 500.0) && (!picture || taken);
+        app.st.settings.page_motion = true;
+        let name = if eases { name.to_string() } else { format!("still-{name}") };
+        let detail = format!(
+            "{}; frames stopped after {}; {} frames, average {average:.2} ms, worst {worst:.2} ms",
+            if moved { "eased" } else { "landed at once" },
+            stopped.map_or("over 2 s".to_string(), |ms| format!("{ms:.0} ms")),
+            frames.len()
+        );
+        crate::pinfo!("selftest: motion {name}: {detail}");
+        self.checks.push(check(&format!("motion-{name}"), ok, detail));
     }
 
     /// Settle the `from` state, switch to `to`, and save every frame of the
@@ -2825,6 +2922,16 @@ impl SelfTest {
         let name = if rest.is_some() { label.clone() } else { format!("{index:02}-{label}") };
         let (budget, tries) = self.frame_budget(app);
         self.budget_ms = budget;
+        // What eases on the open island has arrived in every picture.
+        let easing = Instant::now();
+        loop {
+            self.show(app, shot);
+            app.selftest_frame();
+            if !crate::motion::island_moving() || easing.elapsed().as_secs_f64() > 1.0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
         let mut samples = Vec::with_capacity(tries);
         let mut taken = (0, 0, Vec::new(), (0, 0));
         for _ in 0..tries {
@@ -3458,7 +3565,7 @@ impl SelfTest {
             let b = name.as_bytes();
             let ours = name == "report.json"
                 || (name.ends_with(".png") && b.len() > 3 && b[0].is_ascii_digit() && b[1].is_ascii_digit() && b[2] == b'-')
-                || (name.ends_with(".png") && name.starts_with("diorama-"));
+                || (name.ends_with(".png") && (name.starts_with("diorama-") || name.starts_with("motion-")));
             if ours && e.path().is_file() {
                 if let Err(err) = fs::remove_file(e.path()) {
                     crate::pwarn!("selftest: could not remove old {name}: {err}");

@@ -11,8 +11,8 @@
 //!
 //! The countdown (and the stopwatch) repaint once per second through the app's
 //! wake timer; the only continuous animations here are a short ring "rewind"
-//! when the phase is reset, skipped or switched, and a segmented control's
-//! selection gliding.
+//! when the phase is reset, skipped or switched; the segmented controls'
+//! selection slides and the view under them fades in ([`crate::motion`]).
 
 use crate::gfx::{ts, TextStyle, Weight};
 use crate::icons::Icon;
@@ -53,8 +53,6 @@ const TOGGLE_MIN_W: f32 = 112.0;
 const SEG_INSET: f32 = 2.0;
 const SEG_PAD: f32 = 12.0;
 const SEG_NUM_GAP: f32 = 5.0;
-/// Duration of the selection glide in the segmented control.
-const SEG_GLIDE_S: f64 = 0.22;
 /// Duration of the ring's rewind / colour change after a reset, skip or phase switch.
 const RING_TWEEN_S: f64 = 0.45;
 /// When the page hasn't been drawn for this long, show the current state without tweening.
@@ -159,26 +157,8 @@ impl RingTween {
     }
 }
 
-/// The segmented control's selection (x, width), gliding between segments.
-#[derive(Clone, Copy)]
-struct SegTween {
-    last_draw: f64,
-    target: (f32, f32),
-    from: (f32, f32),
-    shown: (f32, f32),
-    start: f64,
-}
-
-impl SegTween {
-    const fn new() -> Self {
-        Self { last_draw: f64::NEG_INFINITY, target: (0.0, 0.0), from: (0.0, 0.0), shown: (0.0, 0.0), start: f64::NEG_INFINITY }
-    }
-}
-
 thread_local! {
     static RING: Cell<RingTween> = const { Cell::new(RingTween::new()) };
-    /// The views' control's selection, and the Focus view's phases'.
-    static SEG: [Cell<SegTween>; 2] = const { [Cell::new(SegTween::new()), Cell::new(SegTween::new())] };
     /// (end of the running phase, its wall-clock minute of the day) for "until HH:MM".
     static END_MINUTE: Cell<(f64, f64, i64)> = const { Cell::new((f64::NAN, 0.0, 0)) };
 }
@@ -191,7 +171,7 @@ fn ease_out_cubic(t: f32) -> f32 {
 /// Progress and colour to draw this frame, plus whether a tween is running.
 fn ring_state(now: f64, target: f32, color: Color) -> (f32, Color, bool) {
     let mut a = RING.with(Cell::get);
-    if now - a.last_draw > STALE_S {
+    if now - a.last_draw > STALE_S || crate::motion::island_still() {
         a.start = f64::NEG_INFINITY;
     } else if target + 0.01 < a.last_target || color != a.last_color {
         a.from = a.shown;
@@ -214,29 +194,6 @@ fn ring_state(now: f64, target: f32, color: Color) -> (f32, Color, bool) {
     (p, c, moving)
 }
 
-/// Selection (x, width) to draw this frame, plus whether it is still gliding.
-fn seg_state(slot: usize, now: f64, target: (f32, f32)) -> ((f32, f32), bool) {
-    let mut s = SEG.with(|c| c[slot].get());
-    if now - s.last_draw > STALE_S {
-        s.start = f64::NEG_INFINITY;
-    } else if target != s.target {
-        s.from = s.shown;
-        s.start = now;
-    }
-    let t = ((now - s.start) / SEG_GLIDE_S).clamp(0.0, 1.0) as f32;
-    let (shown, moving) = if t < 1.0 {
-        let e = ease_out_cubic(t);
-        ((lerp(s.from.0, target.0, e), lerp(s.from.1, target.1, e)), true)
-    } else {
-        (target, false)
-    };
-    s.last_draw = now;
-    s.target = target;
-    s.shown = shown;
-    SEG.with(|c| c[slot].set(s));
-    (shown, moving)
-}
-
 pub fn height(_st: &AppState) -> f32 {
     TOP_H + TOP_GAP + BODY_H
 }
@@ -257,11 +214,15 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     st.ui.focus_view = Some(shown);
     draw_views(ui, st, area, shown);
     let body = Rect::new(area.x, area.y + TOP_H + TOP_GAP, area.w, BODY_H);
+    let base = ui.c.alpha();
+    let k = ui.arrive(wid("focus.body"), shown as u64);
+    ui.c.set_alpha(base * k);
     match shown {
         View::Focus => draw_focus(ui, st, body),
         View::Timer => draw_timer(ui, st, body),
         View::Stopwatch => draw_stopwatch(ui, st, body),
     }
+    ui.c.set_alpha(base);
 }
 
 /// Focus / Timer / Stopwatch, centred on top.
@@ -270,7 +231,7 @@ fn draw_views(ui: &mut Ui, st: &mut AppState, area: Rect, shown: View) {
     let w = segments_width(ui, &items);
     let x = (area.x + (area.w - w) / 2.0).round();
     let sel = View::ALL.iter().position(|v| *v == shown).unwrap_or(0);
-    if let Some(i) = segments(ui, st.now, 0, "focus.view", Point::new(x, area.y), &items, sel) {
+    if let Some(i) = segments(ui, "focus.view", Point::new(x, area.y), &items, sel) {
         pick(st, View::ALL[i]);
     }
 }
@@ -579,7 +540,7 @@ fn segments_width(ui: &mut Ui, items: &[Segment]) -> f32 {
 /// A neutral segmented control at `at`: one track, the selected segment
 /// lifted in white, no phase colour (the Start capsule is the only tinted
 /// control). Returns the segment clicked.
-fn segments(ui: &mut Ui, now: f64, slot: usize, id: &str, at: Point, items: &[Segment], sel: usize) -> Option<usize> {
+fn segments(ui: &mut Ui, id: &str, at: Point, items: &[Segment], sel: usize) -> Option<usize> {
     let name_st = TextStyle::body().weight(Weight::Semibold);
     let num_st = TextStyle::footnote().tabular();
     // Share the baseline: ascent is ~81 % of the line height for Segoe UI,
@@ -602,10 +563,10 @@ fn segments(ui: &mut Ui, now: f64, slot: usize, id: &str, at: Point, items: &[Se
     let track = Rect::new(at.x, y, x + SEG_INSET - at.x, CHIP_H);
     ui.c.fill_rrect(track, CHIP_H / 2.0, palette::SURFACE);
 
-    let ((sx, sw), gliding) = seg_state(slot, now, (cells[sel].0.x, cells[sel].0.w));
-    if gliding {
-        ui.request_anim();
-    }
+    // Kept from the track's left edge, so a control that moves takes it along.
+    let key = wid(id);
+    let sx = at.x + ui.slide(crate::motion::mkey(key, 3), cells[sel].0.x - at.x);
+    let sw = ui.slide(crate::motion::mkey(key, 4), cells[sel].0.w);
     ui.c.fill_rrect(Rect::new(sx, y + SEG_INSET, sw, inner_h), inner_h / 2.0, Color::white(0.16));
 
     let mut picked = None;
@@ -617,12 +578,11 @@ fn segments(ui: &mut Ui, now: f64, slot: usize, id: &str, at: Point, items: &[Se
             if resp.clicked {
                 picked = Some(i);
             }
-            if resp.pressed || resp.hovered {
-                ui.c.fill_rrect(*r, inner_h / 2.0, Color::white(if resp.pressed { 0.10 } else { 0.06 }));
-                palette::TEXT
-            } else {
-                palette::TEXT_DIM
+            let k = ui.wash(wid_n(id, i as u64), resp.hovered, false);
+            if resp.pressed || k > 0.0 {
+                ui.c.fill_rrect(*r, inner_h / 2.0, Color::white(if resp.pressed { 0.10 } else { 0.06 * k }));
             }
+            Color::lerp(palette::TEXT_DIM, palette::TEXT, if resp.pressed { 1.0 } else { k })
         };
         let tx = r.x + SEG_PAD;
         ui.c.text(name, Rect::new(tx, y, nw + 2.0, CHIP_H), &name_st.color(name_c));
@@ -644,7 +604,7 @@ fn draw_phases(ui: &mut Ui, st: &mut AppState, x0: f32, y: f32) {
         ("Long", Some(cfg.long_break_min.to_string())),
     ];
     let sel = phases.iter().position(|ph| *ph == st.pomodoro.phase).unwrap_or(0);
-    if let Some(i) = segments(ui, st.now, 1, "focus.chip", Point::new(x0, y), &items, sel) {
+    if let Some(i) = segments(ui, "focus.chip", Point::new(x0, y), &items, sel) {
         // set_phase also closes a finished cycle (like ending a long break does).
         st.pomodoro.set_phase(phases[i]);
     }

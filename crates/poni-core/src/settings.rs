@@ -388,6 +388,10 @@ pub struct Settings {
     /// so a browser's tabs under it can be clicked, and opens only when the
     /// pointer is pushed up to the top edge. Back once the pointer leaves.
     pub make_way: bool,
+    /// The open island's highlights, bars and lists glide as they change,
+    /// whatever Windows' Animation effects say (battery saver still rests
+    /// them). Off, they land at once. The Settings window's glides too.
+    pub page_motion: bool,
     pub show_media_activity: bool,
     /// Frames a second for the closed island while music plays (the
     /// equalizer, the sung line): 0 = every refresh of the display, else the
@@ -666,6 +670,7 @@ impl Default for Settings {
             aurora_depth: 80,
             aurora_daily: false,
             make_way: false,
+            page_motion: true,
             show_media_activity: true,
             music_fps: 60,
             music_progress: true,
@@ -914,6 +919,16 @@ mod tests {
         }
         let odd: Settings = serde_json::from_str(r#"{"mic_key":"win_m"}"#).unwrap();
         assert_eq!(odd.mic_key, MicKey::CtrlAltM);
+    }
+
+    #[test]
+    fn smooth_pages_is_on_unless_switched_off() {
+        assert!(Settings::default().page_motion);
+        let old: Settings = serde_json::from_str(r#"{"make_way":true}"#).unwrap();
+        assert!(old.page_motion);
+        let off = Settings { page_motion: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.page_motion);
     }
 
     #[test]

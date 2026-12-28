@@ -17,16 +17,18 @@ pub const HIT_MARGIN: f32 = 11.0;
 /// height trails width a little. Shrinking is nearly critically damped so the
 /// small pill doesn't squash below its size. Corners never wobble.
 /// A floating island (the Pill theme) moves by [`motion`]'s tunings instead.
-const GROW_W: (f32, f32) = (420.0, 30.0); // zeta 0.73
-const GROW_H: (f32, f32) = (300.0, 26.0); // zeta 0.75
-const SHRINK_W: (f32, f32) = (330.0, 33.0); // zeta 0.91
-const SHRINK_H: (f32, f32) = (420.0, 38.0); // zeta 0.93
-const RADIUS: (f32, f32) = (420.0, 41.0); // critical
-/// Content opacity: critically damped, tau about 38 ms.
-const CONTENT: (f32, f32) = (700.0, 52.9);
+/// These and the floating ones are the first tunings run in 0.75 of the time
+/// with the same shape: stiffness 16/9 and damping 4/3 of them.
+const GROW_W: (f32, f32) = (746.7, 40.0); // zeta 0.73
+const GROW_H: (f32, f32) = (533.3, 34.67); // zeta 0.75
+const SHRINK_W: (f32, f32) = (586.7, 44.0); // zeta 0.91
+const SHRINK_H: (f32, f32) = (746.7, 50.67); // zeta 0.93
+const RADIUS: (f32, f32) = (746.7, 54.67); // critical
+/// Content opacity: critically damped, tau about 28 ms.
+const CONTENT: (f32, f32) = (1244.4, 70.53);
 /// Delay before new content starts fading in (seconds).
-const FADE_DELAY_GROW: f64 = 0.03;
-const FADE_DELAY_SHRINK: f64 = 0.05;
+const FADE_DELAY_GROW: f64 = 0.0225;
+const FADE_DELAY_SHRINK: f64 = 0.0375;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Geom {
@@ -356,9 +358,9 @@ mod tests {
     }
 
     #[test]
-    fn classic_tunings_unchanged() {
-        assert_eq!((GROW_W, GROW_H, SHRINK_W, SHRINK_H, RADIUS), ((420.0, 30.0), (300.0, 26.0), (330.0, 33.0), (420.0, 38.0), (420.0, 41.0)));
-        assert_eq!((CONTENT, FADE_DELAY_GROW, FADE_DELAY_SHRINK), ((700.0, 52.9), 0.03, 0.05));
+    fn classic_tunings() {
+        assert_eq!((GROW_W, GROW_H, SHRINK_W, SHRINK_H, RADIUS), ((746.7, 40.0), (533.3, 34.67), (586.7, 44.0), (746.7, 50.67), (746.7, 54.67)));
+        assert_eq!((CONTENT, FADE_DELAY_GROW, FADE_DELAY_SHRINK), ((1244.4, 70.53), 0.0225, 0.0375));
         let mut i = Island::new(PILL);
         i.set_floating(None);
         i.set_target(CARD, 0.0, true);
@@ -379,7 +381,7 @@ mod tests {
     fn classic_morph_matches_the_old_island() {
         // The spring code path Classic ran before the Pill theme, step for step.
         let mut i = Island::new(PILL);
-        let (mut w, mut h, mut r) = (Spring::new(120.0, 420.0, 30.0), Spring::new(32.0, 300.0, 26.0), Spring::new(16.0, 420.0, 41.0));
+        let (mut w, mut h, mut r) = (Spring::new(120.0, 746.7, 40.0), Spring::new(32.0, 533.3, 34.67), Spring::new(16.0, 746.7, 54.67));
         i.set_target(CARD, 0.0, false);
         (w.target, h.target, r.target) = (CARD.w, CARD.h, CARD.r);
         for k in 0..40 {
@@ -406,12 +408,12 @@ mod tests {
             i.set_target(CARD, 0.0, true);
             assert_eq!((tuning(&i.w), tuning(&i.h), tuning(&i.r)), (motion::GROW_W, motion::GROW_H, motion::RADIUS_GROW));
             let t = run(&mut i, hz, 2.0, |_| {});
-            assert!(i.settled() && t < 0.9, "grow at {hz} Hz settled after {t:.2} s");
+            assert!(i.settled() && t < 0.675, "grow at {hz} Hz settled after {t:.2} s");
             assert_eq!(i.current(), CARD);
             i.set_target(PILL, 0.0, true);
             assert_eq!((tuning(&i.w), tuning(&i.h), tuning(&i.r)), (motion::SHRINK_W, motion::SHRINK_H, motion::RADIUS_SHRINK));
             let t = run(&mut i, hz, 2.0, |_| {});
-            assert!(i.settled() && t < 0.6, "shrink at {hz} Hz settled after {t:.2} s");
+            assert!(i.settled() && t < 0.45, "shrink at {hz} Hz settled after {t:.2} s");
             assert_eq!(i.current(), PILL);
             assert_eq!(i.body_rect_at(300.0), Rect::new(240.0, 8.0, 120.0, 32.0));
         }
@@ -446,8 +448,8 @@ mod tests {
         let cases: [(Geom, &[(f32, Geom)], (f32, f32)); 4] = [
             (CARD, &[(0.0, PILL)], (120.0, 32.0)),
             (Geom::new(340.0, 48.0, 24.0), &[(0.0, Geom::new(520.0, 32.0, 16.0))], (340.0, 32.0)),
-            (CARD, &[(0.0, PILL), (0.12, lifted)], (126.0, 32.0)),
-            (CARD, &[(0.0, PILL), (0.2, Geom::new(150.0, 36.0, 18.0))], (120.0, 32.0)),
+            (CARD, &[(0.0, PILL), (0.09, lifted)], (126.0, 32.0)),
+            (CARD, &[(0.0, PILL), (0.15, Geom::new(150.0, 36.0, 18.0))], (120.0, 32.0)),
         ];
         for (from, steps, least) in cases {
             let mut i = floating(from);
@@ -488,7 +490,7 @@ mod tests {
     fn capsule_stays_a_capsule() {
         let lifted = motion::hover_lift(PILL);
         let mut i = floating(PILL);
-        for (to, max_s) in [(lifted, 0.6), (PILL, 0.5), (CARD, 0.9), (PILL, 0.6)] {
+        for (to, max_s) in [(lifted, 0.45), (PILL, 0.375), (CARD, 0.675), (PILL, 0.45)] {
             i.set_target(to, 0.0, false);
             let t = run(&mut i, 60.0, 2.0, |i| {
                 let g = i.current();
@@ -550,8 +552,8 @@ mod tests {
                     between += 1;
                 }
             });
-            assert!(between >= (0.1 * hz) as i32, "top jumped: {between} frames in between at {hz} Hz");
-            assert!(t < 0.6, "gap settled after {t:.2} s");
+            assert!(between >= (0.075 * hz) as i32, "top jumped: {between} frames in between at {hz} Hz");
+            assert!(t < 0.45, "gap settled after {t:.2} s");
             assert_eq!(i.top(), 8.0);
             // Another theme: it rises back, drawn floating until it docks.
             i.set_floating(None);
