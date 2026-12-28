@@ -594,6 +594,14 @@ impl App {
                         None => pages::script::note(&mut self.st, "Copy your script first"),
                     }
                 }
+                Command::SaveSettingsSoon => {
+                    let before = self.applied_settings.clone();
+                    self.settings_changed(&before);
+                    self.applied_settings = self.st.settings.clone();
+                    unsafe {
+                        SetTimer(self.hwnd, TIMER_SAVE_SETTINGS, SAVE_SETTINGS_AFTER_MS, None);
+                    }
+                }
                 Command::SaveSettings => {
                     let before = self.applied_settings.clone();
                     self.settings_changed(&before);

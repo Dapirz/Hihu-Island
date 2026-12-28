@@ -19,6 +19,7 @@
 //! [`Surfaces`], and everything on them through the Glass look of that mode,
 //! which turns the island's white ink dark on the light window.
 
+use crate::aurora;
 use crate::commands::Command;
 use crate::gfx::{Canvas, Image, ImageData, TextStyle, Weight};
 use crate::icons::Icon;
@@ -29,7 +30,8 @@ use crate::state::AppState;
 use crate::ui::{wid, wid_n, CursorKind, Hit, Input, MouseButton, PillStyle, Ui, PILL_SMALL};
 use crate::version::VERSION;
 use poni_core::geom::{palette, Color, Point, Rect};
-use poni_core::settings::{ColourFormat, IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Theme};
+use poni_core::svgpath::Seg;
+use poni_core::settings::{AuroraColour, ColourFormat, IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Settings, Theme};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -71,6 +73,19 @@ const SEG_PAD: f32 = 11.0;
 const KNOB_INSET: f32 = 2.0;
 const STEP_BTN: f32 = 26.0;
 const STEP_VALUE_W: f32 = 84.0;
+/// Aurora's colours: the round swatches under their row's words.
+const SWATCH_D: f32 = 22.0;
+const SWATCH_GAP: f32 = 12.0;
+const SWATCH_LINE: f32 = 34.0;
+/// A slider's track, its knob's radius and the room for its value.
+const SLIDER_W: f32 = 260.0;
+const SLIDER_H: f32 = 12.0;
+const SLIDER_KNOB: f32 = 8.0;
+const SLIDER_VALUE_W: f32 = 48.0;
+/// A wheel notch over a slider moves it this far.
+const SLIDER_STEP: i64 = 5;
+/// A caption sits this much closer under its group than the next block would.
+const CAPTION_UP: f32 = 12.0;
 /// The Appearance section's theme cards: three to a row, each a column of
 /// the content wide, so the rows end where the groups under them do. Their
 /// height lets all three rows show at once (the group under them scrolls).
@@ -306,6 +321,11 @@ pub enum Key {
     IdlePrayer,
     IdleBattery,
     SmokeOpacity,
+    AuroraDaily,
+    AuroraColour,
+    AuroraHue,
+    AuroraVivid,
+    AuroraDepth,
     HoverDelay,
     MakeWay,
     CloseDelay,
@@ -406,6 +426,11 @@ pub enum Ctl {
     Button(&'static str),
     /// What's picked, with a menu of the choices on a click (the app shows it).
     Menu(String),
+    /// Round colour swatches in `AuroraColour::ALL`'s order and the picked
+    /// one; `None` = Custom before it is picked (drawn in many colours).
+    Swatches(Vec<Option<Color>>, usize),
+    /// A knob on a track painted with the colours it goes through.
+    Slider { value: u32, min: u32, max: u32, track: Vec<Color>, text: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -439,6 +464,8 @@ pub enum Block {
     TabOrder,
     /// A dim line of text.
     Note(&'static str),
+    /// A dim line that belongs to the group above it.
+    Caption(&'static str),
 }
 
 /// What a click on a row's control did.
@@ -447,6 +474,8 @@ pub enum Act {
     Toggle,
     Pick(usize),
     Step(i32),
+    /// A slider dragged to this value.
+    Set(u32),
     Press,
 }
 
@@ -566,6 +595,43 @@ fn at_rest(st: &AppState) -> Vec<Item> {
     rows
 }
 
+/// The group of Aurora's colour.
+const AURORA_GROUP: &str = "Aurora's colour";
+
+/// The "Aurora's colour" rows: the colour of the day's switch, and while
+/// that's off the swatches, with Custom's three sliders.
+fn aurora_rows(s: &Settings) -> Vec<Item> {
+    let mut rows = vec![switch(Key::AuroraDaily, "A new colour every day", Some("Picked by itself, a different one at midnight"), s.aurora_daily)];
+    if s.aurora_daily {
+        return rows;
+    }
+    let (h, v, d) = (s.aurora_hue, s.aurora_vivid, s.aurora_depth);
+    let custom = s.aurora_colour == AuroraColour::Custom;
+    let swatches = AuroraColour::ALL.iter().map(|c| aurora::preset(*c).or_else(|| custom.then(|| aurora::custom(h, v, d)))).collect();
+    let picked = AuroraColour::ALL.iter().position(|c| *c == s.aurora_colour).unwrap_or(0);
+    rows.push(item(Key::AuroraColour, "Colour", Some("At the bottom of the island; a song's cover takes over while it shows"), Ctl::Swatches(swatches, picked)));
+    if custom {
+        // Each track is the colours the island would take, the other two as set.
+        let slider = |key, label, value, min, max, text: String, at: &dyn Fn(u32) -> Color| {
+            let track = (0..=36).map(|i| at(min + (max - min) * i / 36)).collect();
+            item(key, label, None, Ctl::Slider { value, min, max, track, text })
+        };
+        rows.push(slider(Key::AuroraHue, "Hue", h, 0, 359, format!("{h}\u{b0}"), &|x| aurora::custom(x, v, d)));
+        rows.push(slider(Key::AuroraVivid, "Vividness", v, 0, 100, format!("{v} %"), &|x| aurora::custom(h, x, d)));
+        rows.push(slider(Key::AuroraDepth, "Depth", d, 20, 100, format!("{d} %"), &|x| aurora::custom(h, v, x)));
+    }
+    rows
+}
+
+/// Words the search knows Aurora's rows by, besides what they say.
+fn search_words(key: Key) -> &'static str {
+    match key {
+        Key::AuroraColour => "aurora's colour hue indigo teal magenta maroon ocean custom",
+        Key::AuroraDaily | Key::AuroraHue | Key::AuroraVivid | Key::AuroraDepth => "aurora's colour hue",
+        _ => "",
+    }
+}
+
 /// What `section` shows for `st`.
 pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
     let s = &st.settings;
@@ -594,8 +660,17 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             // Smoke's transparency, by its size (Appearance has no room left).
             let smoke = (s.theme == Theme::Smoke)
                 .then(|| item(Key::SmokeOpacity, "Transparency", Some("How dark Smoke's black is when closed"), Ctl::Choice(names(&SMOKE_OPACITY), chosen(&SMOKE_OPACITY, s.smoke_opacity_pct))));
-            vec![
-                Block::Group(Some("Island at rest"), at_rest(st)),
+            let mut out = vec![Block::Group(Some("Island at rest"), at_rest(st))];
+            // Aurora's colour, only for Aurora.
+            if s.theme == Theme::Aurora {
+                let rows = aurora_rows(s);
+                let sliders = rows.iter().any(|r| r.key == Key::AuroraHue);
+                out.push(Block::Group(Some(AURORA_GROUP), rows));
+                if sliders {
+                    out.push(Block::Caption("Only shades that keep the words readable."));
+                }
+            }
+            out.extend([
                 Block::Group(
                     Some("Opening and closing"),
                     [item(Key::OpenOn, "Opens on", Some("The pointer resting on it, or a click"), Ctl::Choice(names(&OPEN_ON), chosen(&OPEN_ON, s.open_on_click)))]
@@ -611,7 +686,8 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     .collect(),
                 ),
                 Block::Group(Some("Where it shows"), shows),
-            ]
+            ]);
+            out
         }
         Section::Music => vec![
             Block::Group(
@@ -965,6 +1041,14 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             Act::Pick(i) if i < SMOKE_OPACITY.len() => s.smoke_opacity_pct = SMOKE_OPACITY[i].0,
             _ => return,
         },
+        Key::AuroraDaily => s.aurora_daily = !s.aurora_daily,
+        Key::AuroraColour => match act {
+            Act::Pick(i) if AuroraColour::ALL.get(i).is_some_and(|c| *c != s.aurora_colour) => s.aurora_colour = AuroraColour::ALL[i],
+            _ => return,
+        },
+        Key::AuroraHue => return slide(st, |s| &mut s.aurora_hue, act, 0, 359),
+        Key::AuroraVivid => return slide(st, |s| &mut s.aurora_vivid, act, 0, 100),
+        Key::AuroraDepth => return slide(st, |s| &mut s.aurora_depth, act, 20, 100),
         Key::ClosedSize => match act {
             Act::Pick(i) if i < CLOSED_SIZE.len() => s.island_scale_pct = CLOSED_SIZE[i].0,
             _ => return,
@@ -1145,6 +1229,22 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         }
     }
     st.cmd(Command::SaveSettings);
+}
+
+/// A slider dragged or wheeled. It applies at once and is written once the
+/// slider rests.
+fn slide(st: &mut AppState, field: fn(&mut Settings) -> &mut u32, act: Act, min: u32, max: u32) {
+    let value = field(&mut st.settings);
+    let to = match act {
+        Act::Set(v) => v,
+        Act::Step(d) => (i64::from(*value) + i64::from(d) * SLIDER_STEP).max(0) as u32,
+        _ => return,
+    }
+    .clamp(min, max);
+    if to != *value {
+        *value = to;
+        st.cmd(Command::SaveSettingsSoon);
+    }
 }
 
 // ---------------------------------------------------------------- the view
@@ -1375,6 +1475,9 @@ struct Motion {
     snap: bool,
     /// So does the next one (a section opened from outside).
     snap_next: bool,
+    /// Where the last frame's sliders take the wheel: the content doesn't
+    /// scroll under them.
+    sliders: Vec<Rect>,
     /// Where what still moves will be drawn on the next frame (from where
     /// it is to where it's going): a frame of a glide redraws only that.
     next: Option<Rect>,
@@ -1549,7 +1652,9 @@ fn draw(ui: &mut Ui, st: &mut AppState, section: Section, frame: Frame, light: b
         m.jump(skey, 0.0);
     }
     let max_scroll = (sc.content_h - view.h + 16.0).max(0.0);
-    let wheel = ui.wheel_in(view);
+    let on_slider = m.sliders.iter().any(|r| ui.hovered(*r));
+    m.sliders.clear();
+    let wheel = if on_slider { 0.0 } else { ui.wheel_in(view) };
     if wheel != 0.0 {
         sc.to -= wheel * WHEEL_STEP;
     }
@@ -1639,7 +1744,7 @@ pub fn search(st: &AppState, query: &str) -> Vec<Block> {
             })
             .cloned()
             .collect();
-        let own = |it: &Item| it.label.to_lowercase().contains(query) || it.sub.as_deref().is_some_and(|x| x.to_lowercase().contains(query));
+        let own = |it: &Item| it.label.to_lowercase().contains(query) || it.sub.as_deref().is_some_and(|x| x.to_lowercase().contains(query)) || search_words(it.key).contains(query);
         let mut hits: Vec<Item> = rows.iter().filter(|it| own(it)).cloned().collect();
         if hits.is_empty() && s.title().to_lowercase().contains(query) {
             hits = rows;
@@ -1756,7 +1861,9 @@ fn visible(r: Rect, view: Rect) -> Option<Rect> {
 }
 
 fn row_h(it: &Item) -> f32 {
-    if it.sub.is_some() {
+    if matches!(it.ctl, Ctl::Swatches(..)) {
+        ROW_H_SUB + SWATCH_LINE
+    } else if it.sub.is_some() {
         ROW_H_SUB
     } else {
         ROW_H
@@ -1783,6 +1890,7 @@ fn block_h(st: &AppState, b: &Block) -> f32 {
         Block::Addons => crate::pages::addons::height(st),
         Block::TabOrder => tab_order_h(st),
         Block::Note(t) => note_lines(t) as f32 * NOTE_LINE_H,
+        Block::Caption(_) => NOTE_LINE_H - CAPTION_UP,
     }
 }
 
@@ -1798,7 +1906,7 @@ fn draw_block(ui: &mut Ui, st: &mut AppState, b: &Block, bi: usize, at: Rect, vi
     let h = block_h(st, b);
     let r = Rect::new(at.x, at.y, at.w, h);
     let next = r.bottom() + GROUP_GAP;
-    if visible(r.inset(-4.0, -4.0), view).is_none() {
+    if visible(r.inset(-4.0, -CAPTION_UP - 4.0), view).is_none() {
         return next;
     }
     match b {
@@ -1829,6 +1937,7 @@ fn draw_block(ui: &mut Ui, st: &mut AppState, b: &Block, bi: usize, at: Rect, vi
         Block::Addons => crate::pages::addons::draw(ui, st, r),
         Block::TabOrder => draw_tab_order(ui, st, r, view, sf, m),
         Block::Note(t) => ui.c.text(t, Rect::new(r.x + 2.0, r.y, r.w - 4.0, r.h), &TextStyle::footnote().color(palette::TEXT_FAINT).wrap().top()),
+        Block::Caption(t) => ui.c.text(t, Rect::new(r.x + 2.0, r.y - CAPTION_UP, r.w - 4.0, NOTE_LINE_H), &TextStyle::footnote().color(palette::TEXT_FAINT)),
     }
     next
 }
@@ -1849,8 +1958,16 @@ fn draw_row(ui: &mut Ui, it: &Item, at: (usize, usize), row: Rect, view: Rect, a
         Ctl::Stepper(_) => 2.0 * STEP_BTN + STEP_VALUE_W,
         Ctl::Button(label) => ui.pill_width(label, true, true),
         Ctl::Menu(label) => ui.pill_width(label, true, true).min(240.0),
+        // On their own line, under the words.
+        Ctl::Swatches(..) => 0.0,
+        Ctl::Slider { .. } => SLIDER_W + SLIDER_VALUE_W,
     };
     let ctl_x = inner.right() - ctl_w;
+    // Where the words sit: the whole row, or its top over the swatches.
+    let words = match it.ctl {
+        Ctl::Swatches(..) => Rect::new(row.x, row.y, row.w, ROW_H_SUB),
+        _ => row,
+    };
     match &it.ctl {
         Ctl::Switch(on) => {
             // The whole row toggles, as on the island's Settings page.
@@ -1921,6 +2038,70 @@ fn draw_row(ui: &mut Ui, it: &Item, at: (usize, usize), row: Rect, view: Rect, a
                 ui.c.unclip();
             }
         }
+        Ctl::Swatches(colours, sel) => {
+            let cy = words.bottom() + SWATCH_D / 2.0;
+            let mut cx = inner.x + SWATCH_D / 2.0 + 3.0;
+            for (i, colour) in colours.iter().enumerate() {
+                let at_c = Point::new(cx, cy);
+                let sid = wid_n(&format!("settingswin.swatch.{}.{}", at.0, at.1), i as u64);
+                let hit = Rect::from_center(at_c, SWATCH_D + SWATCH_GAP, SWATCH_D + 8.0);
+                let resp = match visible(hit, view) {
+                    Some(hit) => ui.button(sid, hit),
+                    None => Default::default(),
+                };
+                if resp.clicked {
+                    act = Some(Act::Pick(i));
+                }
+                draw_swatch(ui.c, at_c, *colour);
+                if i == *sel {
+                    ui.c.stroke_circle(at_c, SWATCH_D / 2.0 + 3.0, accent, 2.0);
+                } else if resp.hovered || resp.pressed {
+                    ui.c.stroke_circle(at_c, SWATCH_D / 2.0 + 3.0, Color::white(0.35), 1.0);
+                }
+                cx += SWATCH_D + SWATCH_GAP;
+            }
+            // The picked one by name, after the last.
+            let name = AuroraColour::ALL.get(*sel).map_or("", |c| c.label());
+            ui.c.text(name, Rect::new(cx - SWATCH_D / 2.0 + 4.0, cy - 10.0, 90.0, 20.0), &TextStyle::footnote().color(palette::TEXT_DIM));
+        }
+        Ctl::Slider { value, min, max, track, text } => {
+            let r = Rect::new(ctl_x, row.center().y - SLIDER_H / 2.0, SLIDER_W, SLIDER_H);
+            let sid = id("slider");
+            let hit = visible(r.inset(-2.0, -10.0), view);
+            let resp = match hit {
+                Some(hit) => ui.button(sid, hit),
+                None => Default::default(),
+            };
+            // Held, or just let go: the value under the pointer.
+            let pointer = match ui.input.released {
+                Some((released, p)) if released == sid => Some(p),
+                _ => ui.input.mouse.filter(|_| resp.pressed),
+            };
+            let travel = r.w - 2.0 * SLIDER_KNOB;
+            let span = max.saturating_sub(*min).max(1) as f32;
+            if let Some(p) = pointer {
+                let k = ((p.x - r.x - SLIDER_KNOB) / travel).clamp(0.0, 1.0);
+                let to = min + (k * span).round() as u32;
+                if to != *value {
+                    act = Some(Act::Set(to));
+                }
+            }
+            if let Some(hit) = hit {
+                m.sliders.push(hit);
+                let notches = ui.wheel_in(hit).round() as i32;
+                if notches != 0 {
+                    act = Some(Act::Step(notches));
+                }
+            }
+            draw_track(ui.c, r, track);
+            let k = value.saturating_sub(*min) as f32 / span;
+            let knob = Point::new(r.x + SLIDER_KNOB + travel * k.clamp(0.0, 1.0), r.center().y);
+            ui.c.unthemed(|c| {
+                c.fill_circle(knob, SLIDER_KNOB + 1.0, Color::black(0.45));
+                c.fill_circle(knob, SLIDER_KNOB, Color::white(1.0));
+            });
+            ui.c.text(text, Rect::new(r.right(), row.y, SLIDER_VALUE_W, row.h), &TextStyle::body().weight(Weight::Semibold).tabular().center());
+        }
         Ctl::Button(label) => {
             let r = Rect::new(ctl_x, row.center().y - PILL_SMALL / 2.0, ctl_w, PILL_SMALL);
             let clicked = match visible(r, view).filter(|v| v.h >= r.h - 0.5) {
@@ -1942,13 +2123,61 @@ fn draw_row(ui: &mut Ui, it: &Item, at: (usize, usize), row: Rect, view: Rect, a
     let tw = (ctl_x - 16.0 - inner.x).max(0.0);
     match &it.sub {
         Some(sub) => {
-            let cy = row.center().y;
+            let cy = words.center().y;
             ui.c.text(&it.label, Rect::new(inner.x, cy - 19.0, tw, 19.0), &TextStyle::body());
             ui.c.text(sub, Rect::new(inner.x, cy + 1.0, tw, 17.0), &TextStyle::footnote().color(palette::TEXT_DIM));
         }
         None => ui.c.text(&it.label, Rect::new(inner.x, row.y, tw, row.h), &TextStyle::body()),
     }
     act
+}
+
+/// One of Aurora's swatches, its colour as the island paints it (outside the
+/// window's light or dark look). `None`: Custom's, in many colours.
+fn draw_swatch(c: &mut Canvas, at: Point, colour: Option<Color>) {
+    let r = SWATCH_D / 2.0;
+    c.unthemed(|c| match colour {
+        Some(colour) => c.fill_circle(at, r, colour),
+        None => {
+            const WHEEL: [u32; 6] = [0xE5484D, 0xF5A524, 0x46B85C, 0x2BB5C9, 0x4C6EF5, 0xB455C8];
+            let on = |k: usize| {
+                let a = k as f32 / 6.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                (at.x + r * a.cos(), at.y + r * a.sin())
+            };
+            for (k, hex) in WHEEL.into_iter().enumerate() {
+                let (from, to) = (on(k), on(k + 1));
+                let segs = [Seg::MoveTo(at.x, at.y), Seg::LineTo(from.0, from.1), Seg::ArcTo(r, r, 0.0, false, true, to.0, to.1), Seg::Close];
+                c.path(&segs, Some(Color::hex(hex)), None);
+            }
+        }
+    });
+    // A rim: the colours are dark, like the window.
+    c.stroke_circle(at, r - 0.5, Color::white(0.30), 1.0);
+}
+
+/// A slider's track: `colours` from its left to its right, rounded ends and a
+/// thin light rim.
+fn draw_track(c: &mut Canvas, r: Rect, colours: &[Color]) {
+    let (Some(&first), Some(&last)) = (colours.first(), colours.last()) else { return };
+    let cap = r.h / 2.0;
+    let px = c.scale().max(0.5);
+    let snap = |x: f32| (x * px).round() / px;
+    let n = colours.len() - 1;
+    c.unthemed(|c| {
+        c.fill_circle(Point::new(r.x + cap, r.center().y), cap, first);
+        c.fill_circle(Point::new(r.right() - cap, r.center().y), cap, last);
+        // Thin upright slices between the ends, on whole pixels (no seams).
+        let (from, to) = (r.x + cap, r.right() - cap);
+        let slices = ((to - from) / 2.0).ceil().max(1.0) as usize;
+        for i in 0..slices {
+            let (x0, x1) = (snap(from + (to - from) * i as f32 / slices as f32), snap(from + (to - from) * (i + 1) as f32 / slices as f32));
+            // The colour under the knob's centre at this place.
+            let k = (((x0 + x1) / 2.0 - r.x - SLIDER_KNOB) / (r.w - 2.0 * SLIDER_KNOB)).clamp(0.0, 1.0) * n as f32;
+            let j = (k as usize).min(n.saturating_sub(1));
+            c.fill_rect(Rect::new(x0, r.y, x1 - x0, r.h), Color::lerp(colours[j], colours[(j + 1).min(n)], k - j as f32));
+        }
+    });
+    c.stroke_rrect(r, cap, Color::white(0.35), 1.0);
 }
 
 /// A switch `k` of the way on (0 off, 1 on): the knob slides across and
@@ -2462,17 +2691,20 @@ mod tests {
         // For the screen tools' menus and format.
         st.settings.snip_text = true;
         st.settings.pick_colour = true;
+        // For Aurora's swatches and sliders.
+        st.settings.theme = Theme::Aurora;
+        st.settings.aurora_colour = AuroraColour::Custom;
         for s in Section::ALL {
             for it in rows(s, &st) {
                 st.cmds.clear();
                 let act = match it.ctl {
                     Ctl::Switch(_) => Act::Toggle,
-                    Ctl::Choice(..) => Act::Pick(0),
-                    Ctl::Stepper(_) => Act::Step(1),
+                    Ctl::Choice(..) | Ctl::Swatches(..) => Act::Pick(0),
+                    Ctl::Stepper(_) | Ctl::Slider { .. } => Act::Step(1),
                     Ctl::Button(_) | Ctl::Menu(_) => Act::Press,
                 };
                 apply(&mut st, it.key, act);
-                let saved = st.cmds.iter().any(|c| matches!(c, Command::SaveSettings));
+                let saved = st.cmds.iter().any(|c| matches!(c, Command::SaveSettings | Command::SaveSettingsSoon));
                 let opens = st.cmds.iter().any(|c| matches!(c, Command::OpenPath(_) | Command::OpenUrl(_)));
                 match it.key {
                     // Start with Windows waits for its reading; the buttons open things.
@@ -2758,6 +2990,53 @@ mod tests {
             let found = search(&st, query);
             assert!(found.iter().any(|b| matches!(b, Block::Group(Some("Island"), items) if !items.is_empty())), "{query}: {found:?}");
         }
+    }
+
+    #[test]
+    fn auroras_colour_has_its_group_only_for_aurora() {
+        let mut st = state();
+        let keys = |st: &AppState| {
+            blocks(Section::Island, st)
+                .into_iter()
+                .find_map(|b| match b {
+                    Block::Group(Some(AURORA_GROUP), items) => Some(items.iter().map(|i| i.key).collect::<Vec<_>>()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let captions = |st: &AppState| blocks(Section::Island, st).iter().filter(|b| matches!(b, Block::Caption(_))).count();
+        assert!(keys(&st).is_empty());
+        st.settings.theme = Theme::Aurora;
+        // Right after Island at rest.
+        assert!(matches!(&blocks(Section::Island, &st)[1], Block::Group(Some(AURORA_GROUP), _)));
+        assert_eq!(keys(&st), [Key::AuroraDaily, Key::AuroraColour]);
+        assert_eq!(captions(&st), 0);
+        apply(&mut st, Key::AuroraColour, Act::Pick(5));
+        assert_eq!(st.settings.aurora_colour, AuroraColour::Custom);
+        assert_eq!(keys(&st), [Key::AuroraDaily, Key::AuroraColour, Key::AuroraHue, Key::AuroraVivid, Key::AuroraDepth]);
+        assert_eq!(captions(&st), 1);
+        // Every day's colour: no swatches or sliders, and the pick is kept.
+        apply(&mut st, Key::AuroraDaily, Act::Toggle);
+        assert_eq!(keys(&st), [Key::AuroraDaily]);
+        assert_eq!(captions(&st), 0);
+        assert_eq!(st.settings.aurora_colour, AuroraColour::Custom);
+        apply(&mut st, Key::AuroraDaily, Act::Toggle);
+        assert_eq!(keys(&st).len(), 5);
+        for query in ["aurora", "colour", "hue", "teal", "custom"] {
+            let found = search(&st, query);
+            let rows = found.iter().any(|b| matches!(b, Block::Group(Some("Island"), items) if items.iter().any(|i| i.key == Key::AuroraColour)));
+            assert!(rows, "{query}: {found:?}");
+        }
+        // Sliders: wheel by five, drag to a value, both written once they rest.
+        st.cmds.clear();
+        apply(&mut st, Key::AuroraHue, Act::Step(1));
+        apply(&mut st, Key::AuroraDepth, Act::Set(5));
+        apply(&mut st, Key::AuroraVivid, Act::Step(100));
+        assert_eq!((st.settings.aurora_hue, st.settings.aurora_depth, st.settings.aurora_vivid), (175, 20, 100));
+        assert!(st.cmds.iter().all(|c| *c == Command::SaveSettingsSoon) && st.cmds.len() == 3);
+        st.cmds.clear();
+        apply(&mut st, Key::AuroraVivid, Act::Set(100));
+        assert!(st.cmds.is_empty());
     }
 
     #[test]

@@ -68,6 +68,41 @@ pub enum Theme {
     Aurora,
 }
 
+/// The colour Aurora fades into while no song's cover tints it (Settings >
+/// Island > Aurora's colour).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuroraColour {
+    Teal,
+    Magenta,
+    Maroon,
+    Ocean,
+    /// Picked with `aurora_hue`, `aurora_vivid` and `aurora_depth`.
+    Custom,
+    /// The night's indigo, and what a value this version doesn't know reads
+    /// as (`other` has to be the last variant).
+    #[default]
+    #[serde(other)]
+    Indigo,
+}
+
+impl AuroraColour {
+    /// In the order Settings shows them.
+    pub const ALL: [AuroraColour; 6] = [AuroraColour::Indigo, AuroraColour::Teal, AuroraColour::Magenta, AuroraColour::Maroon, AuroraColour::Ocean, AuroraColour::Custom];
+
+    /// As written on screen.
+    pub fn label(self) -> &'static str {
+        match self {
+            AuroraColour::Indigo => "Indigo",
+            AuroraColour::Teal => "Teal",
+            AuroraColour::Magenta => "Magenta",
+            AuroraColour::Maroon => "Maroon",
+            AuroraColour::Ocean => "Ocean",
+            AuroraColour::Custom => "Custom",
+        }
+    }
+}
+
 /// The keys that lock the island (Settings > Island). All hold Ctrl and Alt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LockKey {
@@ -339,6 +374,15 @@ pub struct Settings {
     /// How opaque the Smoke theme's black is while the island is closed,
     /// in percent (30..=95). Open, it is at least 82 % so pages read.
     pub smoke_opacity_pct: u32,
+    /// Aurora's colour without a song's cover.
+    pub aurora_colour: AuroraColour,
+    /// The Custom colour: its hue (degrees, 0..=359), how vivid (0..=100)
+    /// and how deep (20..=100, a share of the brightest readable shade).
+    pub aurora_hue: u32,
+    pub aurora_vivid: u32,
+    pub aurora_depth: u32,
+    /// A colour picked by the date instead, another every day.
+    pub aurora_daily: bool,
     /// Make way for the pointer: the closed island steps aside (flat into
     /// the top edge, see-through to clicks) when the pointer comes onto it,
     /// so a browser's tabs under it can be clicked, and opens only when the
@@ -616,6 +660,11 @@ impl Default for Settings {
             auto_lock_apps: Vec::new(),
             island_scale_pct: 100,
             smoke_opacity_pct: 55,
+            aurora_colour: AuroraColour::Indigo,
+            aurora_hue: 170,
+            aurora_vivid: 80,
+            aurora_depth: 80,
+            aurora_daily: false,
             make_way: false,
             show_media_activity: true,
             music_fps: 60,
@@ -771,6 +820,9 @@ impl Settings {
         self.clipboard_keep_s = self.clipboard_keep_s.map(|s| s.clamp(60, 365 * 86_400));
         self.island_scale_pct = self.island_scale_pct.clamp(80, 150);
         self.smoke_opacity_pct = self.smoke_opacity_pct.clamp(30, 95);
+        self.aurora_hue = self.aurora_hue.min(359);
+        self.aurora_vivid = self.aurora_vivid.min(100);
+        self.aurora_depth = self.aurora_depth.clamp(20, 100);
         self.paused_linger_s = self.paused_linger_s.map(|s| s.min(3600));
         if self.music_fps != 0 {
             self.music_fps = self.music_fps.clamp(15, 240);
@@ -960,6 +1012,21 @@ mod tests {
         // Without a place there's nothing for a point to belong to.
         let s: Settings = serde_json::from_str(r#"{"prayer":{"exact":true,"point":[-6.1754,106.8272]}}"#).unwrap();
         assert_eq!(s.sanitized().prayer.point, None);
+    }
+
+    #[test]
+    fn auroras_colour_reads_back_and_old_files_are_indigo() {
+        let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap().sanitized();
+        let old = read(r#"{"theme":"aurora"}"#);
+        assert_eq!((old.aurora_colour, old.aurora_hue, old.aurora_vivid, old.aurora_depth, old.aurora_daily), (AuroraColour::Indigo, 170, 80, 80, false));
+        for (name, colour) in ["indigo", "teal", "magenta", "maroon", "ocean", "custom"].iter().zip(AuroraColour::ALL) {
+            assert_eq!(read(&format!(r#"{{"aurora_colour":"{name}"}}"#)).aurora_colour, colour);
+            let written = serde_json::to_string(&Settings { aurora_colour: colour, ..Settings::default() }).unwrap();
+            assert!(written.contains(&format!(r#""aurora_colour":"{name}""#)), "{written}");
+        }
+        assert_eq!(read(r#"{"aurora_colour":"chartreuse","aurora_daily":true}"#).aurora_colour, AuroraColour::Indigo);
+        let far = read(r#"{"aurora_hue":900,"aurora_vivid":500,"aurora_depth":1}"#);
+        assert_eq!((far.aurora_hue, far.aurora_vivid, far.aurora_depth), (359, 100, 20));
     }
 
     #[test]

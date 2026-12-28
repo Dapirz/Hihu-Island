@@ -102,6 +102,9 @@ const TIMER_CLIP_EXPIRE: usize = 16;
 /// still there. It fires twice, then stops: `Gfx::rest`, and once the GPU is
 /// done with what that let go of, `Gfx::trim`.
 const TIMER_REST: usize = 17;
+/// settings.json is written this long after a slider last moved.
+const TIMER_SAVE_SETTINGS: usize = 18;
+const SAVE_SETTINGS_AFTER_MS: u32 = 500;
 const REST_AFTER_MS: u32 = 20_000;
 const REST_TRIM_MS: u32 = 1000;
 /// Another app's media while a song plays: one-shot, set when it comes and

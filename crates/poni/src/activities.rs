@@ -1653,7 +1653,7 @@ mod tests {
         for cover in covers {
             // The flat themes' shade (`app::music::tinted`, 24 %), Aurora's deepest.
             let flat = Color::lerp(palette::ISLAND, cover, 0.24);
-            for (theme, ground) in [(Theme::Classic, flat), (Theme::Smoke, flat), (Theme::Pill, flat), (Theme::Aurora, crate::aurora::deep((cover, 1.0)))] {
+            for (theme, ground) in [(Theme::Classic, flat), (Theme::Smoke, flat), (Theme::Pill, flat), (Theme::Aurora, crate::aurora::deep(crate::aurora::NIGHT, (cover, 1.0)))] {
                 let (fill, rim) = row_paint(theme, ground);
                 let seen = Color::lerp(ground, Color::rgba(fill.r, fill.g, fill.b, 1.0), fill.a);
                 assert!(contrast(1.0, seen) >= 6.0 && contrast(0.62, seen) >= 3.6, "{theme:?} {cover:?}: {} {}", contrast(1.0, seen), contrast(0.62, seen));

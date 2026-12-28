@@ -64,6 +64,18 @@ impl App {
         w.take_capture()
     }
 
+    /// Turn the wheel over the Settings window's rows: `notches` (+ = up).
+    pub fn selftest_settings_wheel(&mut self, notches: f32) {
+        if let Some(w) = self.settings_win.as_mut() {
+            let card = w.card();
+            w.view.wheel(Point::new(card.x + 300.0, card.y + 100.0), notches);
+            // Drawn now, while the pointer is there: the shot takes it away.
+            self.st.now = self.st.now.max(clock::mono());
+            let now = self.st.now;
+            let _ = w.paint(&mut self.st, now, None, true);
+        }
+    }
+
     /// Whether Edge light's ring keeps the frame clock running.
     pub fn selftest_ring_clock(&self) -> bool {
         self.ring_clock()
@@ -160,6 +172,11 @@ impl App {
     /// The cover's colour and how much of it shows ([`App::tint`]).
     pub fn selftest_cover(&self) -> (Color, f32) {
         self.tint
+    }
+
+    /// Aurora's colour without a song, as the last frame had it.
+    pub fn selftest_aurora_base(&self) -> Color {
+        crate::aurora::base(&self.st.settings, &self.st.local)
     }
 
     /// Edge light: what the ring followed on the last frame, and what it drew.

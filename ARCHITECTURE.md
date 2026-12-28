@@ -178,7 +178,7 @@ Add the field to `Settings` (`poni_core::settings`) with its default, and clamp 
 `sanitized` if a hand edit could break something. To change a default for existing files,
 bump `SETTINGS_VERSION` and migrate there. For a row: a `Key`, its `Item` in `blocks` and
 its case in `apply` (`settings_window.rs`; search finds it by itself). Every change ends
-in `Command::SaveSettings`, and `settings_changed` compares before and after to start or
+in `Command::SaveSettings` (a slider's in `SaveSettingsSoon`, written once it rests), and `settings_changed` compares before and after to start or
 stop things. A `Ctl::Menu` row opens a Win32 menu through `Deferred::Pick`.
 
 ### A pop-up or a notice
@@ -215,7 +215,7 @@ An add-on with no files is just a switch.
 | Pill | floats `pill::TOP_GAP` below the edge; `pill/` through the hooks `pill::geom`, `draw`, `is_live`, `next_wake` |
 | Diorama | the Pill island; its resting pill is `pill/diorama.rs` drawing `studio_diorama`'s picture |
 | EdgeLight | the Pill island without its hairline; `edge.rs` draws the ring just inside the edge: what it shows (`edge::target`), how a jump eases (`edge::Ring`, `App::ring`), its path by length (`edge::segments`, `Canvas::edge_ring`) and the one wake while only a song moves it (`edge::next_wake`) |
-| Aurora | the Classic island; `aurora.rs` paints its ground, a gradient into indigo or the cover's shade (`App::tint`), kept brush in `Canvas::fill_path_kept` |
+| Aurora | the Classic island; `aurora.rs` paints its ground, a gradient into the picked or daily base colour (`aurora::base`) or the cover's shade (`App::tint`), kept brush in `Canvas::fill_path_kept` |
 
 ## Data
 

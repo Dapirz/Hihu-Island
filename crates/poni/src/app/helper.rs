@@ -148,6 +148,8 @@ impl App {
             }
             WM_TIMECHANGE => {
                 self.catch_up();
+                // Another date: Aurora's colour of the day with it.
+                self.request_frame();
                 None
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
@@ -283,6 +285,12 @@ impl App {
             TIMER_WAKE => unsafe {
                 let _ = KillTimer(self.hwnd, TIMER_WAKE);
             },
+            TIMER_SAVE_SETTINGS => {
+                unsafe {
+                    let _ = KillTimer(self.hwnd, TIMER_SAVE_SETTINGS);
+                }
+                self.save_settings();
+            }
             TIMER_SAVE => {
                 unsafe {
                     let _ = KillTimer(self.hwnd, TIMER_SAVE);

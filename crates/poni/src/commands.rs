@@ -60,6 +60,9 @@ pub enum Command {
     SaveStore,
     /// Persist `AppState::settings` now (after a page toggled a setting).
     SaveSettings,
+    /// Apply `AppState::settings` now and write them shortly after the last
+    /// change (a slider being dragged).
+    SaveSettingsSoon,
     /// Open the Settings window, or bring it forward (the gear, Windows).
     OpenSettings,
     SetPage(PageKind),

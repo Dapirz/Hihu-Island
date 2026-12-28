@@ -69,7 +69,7 @@ use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::lrc::{parse_lrc, Lyrics};
 use poni_core::prayer::{PlaceList, World};
 use poni_core::pomodoro::{Phase as PomoPhase, RunState};
-use poni_core::settings::{IdleBattery, IdleStyle, PrayerFollow, Theme};
+use poni_core::settings::{AuroraColour, IdleBattery, IdleStyle, PrayerFollow, Theme};
 use poni_core::shelf::ShelfItem;
 use poni_core::timeline::Timeline;
 use serde::Serialize;
@@ -583,6 +583,12 @@ enum Scene {
     TimerHourMusic,
     /// A focus session and the stopwatch at once: the countdown shows.
     BothClocks,
+    /// Aurora's colours ([`AURORA_SCENES`]).
+    AuroraDaily,
+    AuroraCustom,
+    AuroraCustomPage,
+    AuroraTealPage,
+    AuroraTeal,
 }
 
 /// The weekly task the Today scene puts on the calendar.
@@ -795,6 +801,11 @@ const SCENES: [Scene; 108] = [
     Scene::BothClocks,
 ];
 
+/// Aurora runs only, after [`SCENES`]: the colour of a day, a custom one and a
+/// preset, on the closed clock and an open page. The last leaves the preset
+/// for the Settings window's pictures.
+const AURORA_SCENES: [Scene; 5] = [Scene::AuroraDaily, Scene::AuroraCustom, Scene::AuroraCustomPage, Scene::AuroraTealPage, Scene::AuroraTeal];
+
 impl Scene {
     fn name(self) -> String {
         match self {
@@ -899,6 +910,11 @@ impl Scene {
             Scene::VolumeMusic => "volume-over-music".into(),
             Scene::CapsTimer => "caps-over-timer".into(),
             Scene::BrowserMusic => "media-browser-compact".into(),
+            Scene::AuroraDaily => "aurora-daily".into(),
+            Scene::AuroraCustom => "aurora-custom".into(),
+            Scene::AuroraCustomPage => "page-aurora-custom".into(),
+            Scene::AuroraTealPage => "page-aurora-teal".into(),
+            Scene::AuroraTeal => "aurora-teal".into(),
             Scene::PrayerLong => "prayer-countdown-long".into(),
         }
     }
@@ -924,8 +940,14 @@ impl Scene {
             Scene::TodayRepeat => Some(PageKind::Today),
             Scene::ClipPictures | Scene::ClipPicturesEnd | Scene::ClipEmpty => Some(PageKind::Clipboard),
             Scene::KaraokePage => Some(PageKind::Media),
+            Scene::AuroraCustomPage | Scene::AuroraTealPage => Some(PageKind::Today),
             _ => None,
         }
+    }
+
+    /// One of Aurora's own pictures: no cover's shade, its base colour alone.
+    fn aurora(self) -> bool {
+        AURORA_SCENES.contains(&self)
     }
 
 
@@ -1686,7 +1708,7 @@ impl SelfTest {
             )
         {
             let at = match &self.phase {
-                Phase::Settle { i, .. } | Phase::Click { i } | Phase::ClickWait { i, .. } => SCENES[*i].name(),
+                Phase::Settle { i, .. } | Phase::Click { i } | Phase::ClickWait { i, .. } => self.scene_at(*i).name(),
                 _ => String::new(),
             };
             crate::pwarn!("selftest: deadline reached while at '{at}'");
@@ -1725,7 +1747,7 @@ impl SelfTest {
                 self.phase = Phase::Finish { since: clock::mono() };
             }
             Phase::Settle { i, since, steps, stable } => {
-                let scene = SCENES[i];
+                let scene = self.scene_at(i);
                 let since = if steps == 0 { now } else { since };
                 self.apply(app, scene);
                 let settled = app.selftest_settled();
@@ -1747,7 +1769,7 @@ impl SelfTest {
                 let from = app.st.page;
                 // The first tab, or the gear (found by its widget id: its place
                 // depends on how wide the clock and date are).
-                let (what, at, want) = match SCENES[i] {
+                let (what, at, want) = match self.scene_at(i) {
                     Scene::GearClick => ("the gear", app.selftest_hit_center(wid(pages::GEAR_ID)), PageKind::Settings),
                     _ => ("the first header tab", Some(first_tab_point(app.island_body())), PageKind::ALL[0]),
                 };
@@ -1764,7 +1786,7 @@ impl SelfTest {
                 let page = app.st.page;
                 if page != from || now - since > CLICK_TIMEOUT {
                     let ok = from != want && page == want;
-                    let name = if SCENES[i] == Scene::GearClick { "gear-click" } else { "tab-click" };
+                    let name = if self.scene_at(i) == Scene::GearClick { "gear-click" } else { "tab-click" };
                     self.checks.push(check(
                         name,
                         ok,
@@ -1816,21 +1838,38 @@ impl SelfTest {
             Phase::Window { k } => {
                 // Each of the Settings window's sections, as a picture: dark,
                 // then General and Appearance light.
-                let mut list: Vec<_> = crate::settings_window::sections(&app.st).into_iter().map(|s| (s, false)).collect();
-                list.extend([(crate::settings_window::Section::General, true), (crate::settings_window::Section::Appearance, true)]);
+                // (Section, light, Aurora's custom colour: as it is, at the top
+                // of Island, or scrolled down to its end.)
+                let mut list: Vec<_> = crate::settings_window::sections(&app.st).into_iter().map(|s| (s, false, "")).collect();
+                list.extend([(crate::settings_window::Section::General, true, ""), (crate::settings_window::Section::Appearance, true, "")]);
                 // Prayer times has a section only while its add-on is on: as it is then.
                 let prayer = crate::settings_window::Section::Prayer;
-                if !list.contains(&(prayer, false)) {
-                    list.push((prayer, false));
+                if !list.contains(&(prayer, false, "")) {
+                    list.push((prayer, false, ""));
+                }
+                // Aurora: Island again with Custom picked, dark and light.
+                if self.theme == Theme::Aurora {
+                    let island = crate::settings_window::Section::Island;
+                    let custom = "-aurora-custom";
+                    list.extend([(island, false, custom), (island, true, custom), (island, false, "-aurora-sliders")]);
+                    app.st.settings.cover_tint = true;
                 }
                 match list.get(k) {
-                    Some(&(section, light)) => {
+                    Some(&(section, light, custom)) => {
+                        let colour_was = app.st.settings.aurora_colour;
+                        if !custom.is_empty() {
+                            app.st.settings.aurora_colour = AuroraColour::Custom;
+                        }
+                        if custom == "-aurora-sliders" {
+                            app.selftest_settings_wheel(-5.0);
+                        }
                         let prayer_was = (app.st.addons.get(PRAYER_TIMES.id).cloned(), app.st.prayer.places.clone());
                         if section == prayer {
                             app.st.addons.insert(PRAYER_TIMES.id, AddonStatus::Ready);
                             app.st.prayer.places.get_or_insert_with(|| std::sync::Arc::new(PlaceList::parse(SAMPLE_PLACES).expect("sample places")));
                         }
                         let (w, h, px) = app.selftest_settings_shot(section, light);
+                        app.st.settings.aurora_colour = colour_was;
                         if section == prayer {
                             match prayer_was.0 {
                                 Some(a) => app.st.addons.insert(PRAYER_TIMES.id, a),
@@ -1838,7 +1877,7 @@ impl SelfTest {
                             };
                             app.st.prayer.places = prayer_was.1;
                         }
-                        let name = format!("settings-window-{}{}", section.key(), if light { "-light" } else { "" });
+                        let name = format!("settings-window-{}{custom}{}", section.key(), if light { "-light" } else { "" });
                         let sized = w > 0 && h > 0 && px.len() == (w as usize) * (h as usize) * 4;
                         // The card is opaque where the sidebar meets the content.
                         let solid = sized && {
@@ -1937,7 +1976,7 @@ impl SelfTest {
             Phase::PressOk { i, since } => {
                 // The countdown first, as a person sees it, then a real press
                 // on its OK: the island stays closed and the countdown goes.
-                self.apply(app, SCENES[i]);
+                self.apply(app, self.scene_at(i));
                 let at = app.selftest_hit_center(wid(crate::activities::PRAYER_OK_ID)).filter(|_| app.selftest_settled());
                 if at.is_some() || now - since > self.settle_limit(app) {
                     let (opened, said) = match at {
@@ -1958,7 +1997,7 @@ impl SelfTest {
                 // In the middle, closed and still, then a real press on it, a
                 // move sideways and the release: it moves and stays closed.
                 // Then a click on it where it went: that still opens it.
-                self.apply(app, SCENES[i]);
+                self.apply(app, self.scene_at(i));
                 let still = app.selftest_settled() && !app.selftest_expanded() && app.st.settings.island_x.is_none();
                 if still || now - since > self.settle_limit(app) {
                     let (ok, detail) = if still { drag_check(app) } else { (false, "the island never rested closed in the middle".to_string()) };
@@ -2014,7 +2053,7 @@ impl SelfTest {
     }
 
     fn next_phase(&self, i: usize, now: f64) -> Phase {
-        match SCENES.get(i) {
+        match self.scene(i) {
             Some(Scene::TabClick | Scene::GearClick) => Phase::Click { i },
             Some(Scene::PrayerOk) => Phase::PressOk { i, since: now },
             Some(Scene::IslandDrag) => Phase::Drag { i, since: now },
@@ -2042,8 +2081,23 @@ impl SelfTest {
         if self.rests_only {
             RESTS.len()
         } else {
-            SCENES.len() + if self.theme == Theme::Diorama { RESTS.len() } else { 0 }
+            SCENES.len()
+                + match self.theme {
+                    Theme::Diorama => RESTS.len(),
+                    Theme::Aurora => AURORA_SCENES.len(),
+                    _ => 0,
+                }
         }
+    }
+
+    /// The `i`th scene of this run.
+    fn scene(&self, i: usize) -> Option<Scene> {
+        SCENES.get(i).copied().or_else(|| AURORA_SCENES.get(i - SCENES.len()).copied().filter(|_| self.theme == Theme::Aurora))
+    }
+
+    /// As [`SelfTest::scene`], for a scene the run is at.
+    fn scene_at(&self, i: usize) -> Scene {
+        self.scene(i).expect("a scene of this run")
     }
 
     fn after_scenes(&self, now: f64) -> Phase {
@@ -2426,6 +2480,21 @@ impl SelfTest {
         st.notify_can = scene.page() == Some(PageKind::Notifications) || matches!(scene, Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot | Scene::SettingsTabsStore | Scene::DndSummary);
         // The PC's own clock (a Diorama run holds its own after this).
         clock::hold_local(None);
+        // Aurora's colour: indigo, but in its own pictures, which also show it
+        // without the cover's shade. The day's one on a set date.
+        if self.theme == Theme::Aurora {
+            st.settings.aurora_colour = match scene {
+                Scene::AuroraCustom | Scene::AuroraCustomPage => AuroraColour::Custom,
+                Scene::AuroraTeal | Scene::AuroraTealPage => AuroraColour::Teal,
+                _ => AuroraColour::Indigo,
+            };
+            st.settings.aurora_hue = 330;
+            st.settings.aurora_daily = scene == Scene::AuroraDaily;
+            st.settings.cover_tint = !scene.aurora();
+            if scene == Scene::AuroraDaily {
+                clock::hold_local(Some(LocalDateTime { year: 2026, month: 12, day: 28, hour: 10, minute: 8, second: 0 }));
+            }
+        }
         seed_notifications(st, scene);
         if scene.media_playing() {
             st.lyrics.wants_ja_readings = self.lyrics.wants_ja_readings || matches!(scene, Scene::JaOffer | Scene::JaGetting);
@@ -2494,7 +2563,7 @@ impl SelfTest {
     /// [`Self::apply`] or [`Self::apply_rest`], for what `shot` shows.
     fn show(&self, app: &mut App, shot: Shot) {
         match shot {
-            Shot::Scene(i) => self.apply(app, SCENES[i]),
+            Shot::Scene(i) => self.apply(app, self.scene_at(i)),
             Shot::Rest(k) => self.apply_rest(app, &RESTS[k]),
         }
     }
@@ -2733,7 +2802,7 @@ impl SelfTest {
         // One of the Diorama theme's pictures is the clock scene at its own
         // time. Scenes are numbered; those pictures come after them, by name.
         let (scene, rest, index) = match shot {
-            Shot::Scene(i) => (SCENES[i], None, i + 1),
+            Shot::Scene(i) => (self.scene_at(i), None, i + 1),
             Shot::Rest(k) => (Scene::IdleClock, Some(&RESTS[k]), self.shots() - RESTS.len() + k + 1),
         };
         let label = rest.map_or_else(|| scene.name(), |r| format!("diorama-{}", r.name));
@@ -2901,7 +2970,7 @@ impl SelfTest {
                 // (Far enough up that the rounded corner is out of the way.)
                 let y = ((body.bottom() - (body.h * 0.25).clamp(8.0, 40.0)) * scale).floor() as i32;
                 let x = ((body.x + 4.0) * scale).floor() as i32;
-                let want = crate::aurora::color_at(body.h, (y as f32 + 0.5) / scale - body.y, app.selftest_cover());
+                let want = crate::aurora::color_at(body.h, (y as f32 + 0.5) / scale - body.y, app.selftest_aurora_base(), app.selftest_cover());
                 let [b, g, r, a] = frame.at(x, y);
                 let off = [r, g, b].iter().zip(rgb8(want)).map(|(&p, q)| p.abs_diff(q)).max().unwrap_or(0);
                 checks.push(check("aurora-ground", a >= 254 && off <= 6, format!("pixel ({x}, {y}) = rgba({r}, {g}, {b}, {a}), want rgb{:?}", rgb8(want))));

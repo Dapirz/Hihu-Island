@@ -325,8 +325,11 @@ impl App {
         };
         // What pages fade into: the body's colour as it is painted below
         // (opaque; Glass and Diorama have their own ground).
+        // Aurora's colour without a song. The day's one changes with the date
+        // on the minute timer's own frame.
+        let base = if theme == Theme::Aurora { aurora::base(&self.st.settings, &self.st.local) } else { aurora::NIGHT };
         let ground = if theme == Theme::Aurora && !hidden_idle && !making_way_strip {
-            Ground::Aurora { top: body.y, h: body.h, tint: self.tint }
+            Ground::Aurora { top: body.y, h: body.h, base, tint: self.tint }
         } else if matches!(theme, Theme::Glass | Theme::Diorama) {
             Ground::Flat(palette::ISLAND)
         } else {
@@ -370,7 +373,7 @@ impl App {
                             }
                         }
                     } else if aurora {
-                        aurora::draw(&mut canvas, body, geom.r, SHOULDER, self.tint, border);
+                        aurora::draw(&mut canvas, body, geom.r, SHOULDER, base, self.tint, border);
                     } else {
                         canvas.notch(body, geom.r, SHOULDER, island_color, border);
                     }

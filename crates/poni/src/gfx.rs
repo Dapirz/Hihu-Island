@@ -1791,7 +1791,7 @@ pub enum Ground {
     /// One colour (black, or with the cover's shade in it).
     Flat(Color),
     /// Aurora's gradient down a body `h` tall whose top is at `top`.
-    Aurora { top: f32, h: f32, tint: (Color, f32) },
+    Aurora { top: f32, h: f32, base: Color, tint: (Color, f32) },
 }
 
 /// Drawing API used by pages and activities. Coordinates are DIPs.
@@ -2004,7 +2004,7 @@ impl<'a> Canvas<'a> {
     pub fn ground_at(&self, y: f32) -> Color {
         match self.g.ground {
             Ground::Flat(c) => c,
-            Ground::Aurora { top, h, tint } => crate::aurora::color_at(h, y - top, tint),
+            Ground::Aurora { top, h, base, tint } => crate::aurora::color_at(h, y - top, base, tint),
         }
     }
 
@@ -2013,9 +2013,9 @@ impl<'a> Canvas<'a> {
     pub fn fill_ground(&mut self, r: Rect, opacity: f32) {
         match self.g.ground {
             Ground::Flat(c) => self.fill_rect(r, c.with_alpha(opacity)),
-            Ground::Aurora { top, h, tint } => {
+            Ground::Aurora { top, h, base, tint } => {
                 let alpha = self.alpha * opacity;
-                let Some(brush) = self.kept_brush(top, top + h, &crate::aurora::stops(h, tint)) else { return };
+                let Some(brush) = self.kept_brush(top, top + h, &crate::aurora::stops(h, base, tint)) else { return };
                 unsafe {
                     brush.SetOpacity(alpha);
                     self.g.rt.FillRectangle(&rectf(r), &brush);
