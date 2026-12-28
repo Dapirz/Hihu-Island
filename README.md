@@ -1,23 +1,78 @@
+<p align="center"><img src="design/hihu/hihu-1024.png" width="96" alt="Hihu Island's icon"></p>
+
 <h1 align="center">Hihu Island</h1>
 
 <h3 align="center">A light notch for Windows</h3>
 
 <p align="center">A small island hangs from the top of the screen, shows what's playing and what's coming up, and opens into quick pages when you point at it.</p>
 
-Hihu Island is a personal fork of [Oyenza Studio](https://github.com/lucacadalora/oyenza-studio) by Jatevo Labs (MIT). It keeps only the features listed below, and aims to stay as light as it can: native Rust, drawn with Direct2D, no web view, no account.
+<p align="center">
+  <a href="#features">Features</a>
+  &nbsp;·&nbsp;
+  <a href="#your-data-stays-on-your-computer">Privacy</a>
+  &nbsp;·&nbsp;
+  <a href="#build">Build</a>
+  &nbsp;·&nbsp;
+  <a href="#credits">Credits</a>
+</p>
 
-It is not Oyenza Studio and is not made by its authors. It doesn't use Oyenza's name, logo or the Oyen character.
+<p align="center"><img src="docs/readme/hero.webp" width="880" alt="The open island on the Music page in the Aurora theme: the song, its controls, and a Japanese lyric line filling with the cover's colour, its reading underneath"></p>
+
+<p align="center"><sub>Windows 10 and 11 &nbsp;·&nbsp; native Rust, no web view &nbsp;·&nbsp; no account</sub></p>
+
+Hihu Island is a personal fork of [Oyenza Studio](https://github.com/lucacadalora/oyenza-studio) by Jatevo Labs (MIT). It keeps only the features listed below, adds some of its own, and aims to stay as light as it can. It is not Oyenza Studio and is not made by its authors. It doesn't use Oyenza's name, logo or the Oyen character.
+
+There is no installer or ready-made download yet: you [build it yourself](#build).
 
 ## Features
 
-- **The island.** Opens when you hover or when you click (your choice), stays click-through around it, and shows a clock, eyes or nothing at rest. Hides or stays on top over full-screen apps. Themes: Classic, Smoke, Glass, Pill, Diorama, Edge light and Aurora. Put the tabs in your own order in Settings.
-- **Pop-ups** for volume, brightness, battery, Bluetooth, Caps/Num/Scroll Lock, the keyboard's language, the microphone and the camera. The volume keys are taken over and Windows' own volume and brightness bar is kept away, so they show once, on the island, even over full-screen apps.
-- **Music.** Any player Windows' media controls know (SMTC), in one row or two (the time over the line being sung), synced lyrics from [LRCLIB](https://lrclib.net) and Latin readings under lyrics in other scripts. The island grows with a long line and shrinks with a short one.
-- **Today.** A month's calendar with Indonesia's national holidays and the countdown to the next ones, your own events (once or repeating) and tasks due on a day, with reminders on the island.
-- **Notifications** from every app (or the ones you pick) on the island, with the sender's picture, in place of Windows' own pop-ups; the latest ones behind a bell. Windows lets only an app with a package identity read them: see [Notifications](#notifications).
+### At a glance
+
+While it rests, the island is a clock, a pair of eyes or nothing at all. When something happens it shows that: the line being sung, a message, the next prayer, a timer, the volume, headphones connecting. What you were doing stays on top and the news goes on a row below it.
+
+<p align="center"><img src="docs/readme/glance.webp" width="880" alt="Six closed islands: a song with its lyric, a message under the song, minutes to the next prayer, a timer, the volume, and headphones connected with their battery"></p>
+
+- **Pop-ups** for volume, brightness, battery, audio output, Bluetooth, Caps/Num/Scroll Lock, the keyboard's language, the microphone and the camera, even over full-screen apps. It can take over the volume keys and keep Windows' own bar away.
+- **Notifications** from every app, or the ones you pick, with the sender's picture, in place of Windows' own pop-ups. They follow Windows' Do not disturb, and the latest ones wait behind a bell. This needs [one more step](#notifications).
+- **Out of the way.** Clicks pass through around it. **Ctrl+Alt+I** locks it, or it locks by itself in full-screen apps and in the apps you choose.
+
+### Music, line by line
+
+Any player that Windows' media controls know, including the browser. Synced lyrics come from [LRCLIB](https://lrclib.net), and the line being sung fills with the cover's colour as it goes. Lyrics in other scripts get a Latin reading underneath. LRCLIB times whole lines, so the fill inside a line is an estimate. Wrong lyrics? Ask for another copy, or shift the timing for each audio output.
+
+### Pages, one hover away
+
+<p align="center"><img src="docs/readme/pages.webp" width="880" alt="Six open pages: Today with its calendar, Clipboard with pictures, a timer, Prayer times, Tasks and the Shelf"></p>
+
+- **Today.** A month's calendar with Indonesia's national holidays, your own events and reminders.
 - **Shelf.** Drop files on the island to keep them close, then drag them out again.
-- **Add-ons**, each with its switch: Tasks, Focus and Notifications (on until switched off), Clipboard history, Screen time, the Script reader, Prayer times and Japanese readings. Off, a feature doesn't run.
-- **Settings** you can search, and a backup of your settings and data to take to another PC.
+- **Tasks**, with a due date, a reminder and repeats.
+- **Focus.** A Pomodoro timer, a timer of any length and a stopwatch, all counting on the closed island.
+- **Clipboard history**, text and pictures, encrypted on your PC. What password managers mark as private is never kept.
+- **Prayer times** for your city or your exact spot, with the adzan, iqomah countdown, qibla and Ramadan mode.
+- **Smaller ones:** Screen time, a Script reader, ping, and network speed.
+
+Each add-on has its own switch, and one that is off doesn't run.
+
+### Screen tools
+
+Two shortcuts, off until you switch them on. **Ctrl+Alt+T** copies the text inside a box you drag on the screen, read by Windows' own text recognition. **Ctrl+Alt+C** picks a colour under a magnifier as HEX, RGB or HSL.
+
+### Seven themes
+
+<p align="center"><img src="docs/readme/themes.webp" width="880" alt="The same song in seven themes: Classic, Smoke, Glass, Pill, Diorama, Edge light and Aurora"></p>
+
+<p align="center"><sub>Classic, Smoke &nbsp;·&nbsp; Glass, Pill &nbsp;·&nbsp; Diorama, Edge light &nbsp;·&nbsp; Aurora. Glass lets what's behind it show through.</sub></p>
+
+**Edge light** draws the song's progress as a ring around the island. **Aurora** fades from black into a colour: one of five, your own, or a new one every day. While a song plays it takes the cover's colour instead. You can pick any hue, and Hihu keeps it dark enough to read the words on it.
+
+<p align="center"><img src="docs/readme/aurora.webp" width="880" alt="The Aurora theme's resting island in indigo, teal, a custom red and a colour of the day"></p>
+
+Settings can be searched, and a backup of your settings and data goes with you to another PC.
+
+## Light by design
+
+It sits on screen all day, so nothing runs at rest unless you switched it on. `hihu.exe` is about 5.5 MB. On the maintainer's laptop it uses about 20 MB of memory at rest and 22–24 MB with music and moving lyrics; your graphics driver changes that number.
 
 ## Your data stays on your computer
 
