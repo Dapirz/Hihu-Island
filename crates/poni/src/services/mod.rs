@@ -25,6 +25,7 @@ pub mod romanize;
 #[cfg(test)]
 mod romanize_compare;
 pub mod secret;
+pub mod snip;
 pub mod sound;
 pub mod wpndb;
 pub mod notifications;

@@ -92,7 +92,12 @@ impl App {
             }
             WM_WTSSESSION_CHANGE_ => {
                 match wp.0 {
-                    WTS_SESSION_LOCK_ => self.session_locked = true,
+                    WTS_SESSION_LOCK_ => {
+                        self.session_locked = true;
+                        if let Some(s) = self.snip.as_ref() {
+                            s.cancel();
+                        }
+                    }
                     WTS_SESSION_UNLOCK_ => {
                         self.session_locked = false;
                         self.gfx.retry_gpu();
@@ -114,6 +119,10 @@ impl App {
             WM_HOTKEY if wp.0 == HOTKEY_MIC as usize => {
                 self.st.now = clock::mono();
                 self.toggle_mic();
+                Some(LRESULT(0))
+            }
+            WM_HOTKEY if wp.0 == HOTKEY_TEXT as usize || wp.0 == HOTKEY_COLOUR as usize => {
+                self.toggle_snip(wp.0 == HOTKEY_TEXT as usize);
                 Some(LRESULT(0))
             }
             WM_HOTKEY if wp.0 == HOTKEY_SCRIPT as usize => {

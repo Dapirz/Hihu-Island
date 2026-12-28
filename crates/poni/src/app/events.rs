@@ -99,6 +99,7 @@ impl App {
             }
             AppEvent::ClipboardPicture { image, at_unix } => self.clip_captured(image, at_unix),
             AppEvent::ClipboardReady { ticket, png, dib } => self.clip_ready(ticket, &png, &dib),
+            AppEvent::Snip(outcome) => self.snip_done(outcome),
             AppEvent::ClipThumb { id, image } => {
                 // Not asked for any more once the page closed.
                 if let Some(slot) = self.st.clip_thumbs.get_mut(&id) {
@@ -644,6 +645,8 @@ impl App {
                 Command::PickLockKey => deferred.push(Deferred::Pick(Pick::LockKey)),
                 Command::PickStartPage => deferred.push(Deferred::Pick(Pick::StartPage)),
                 Command::PickMicKey => deferred.push(Deferred::Pick(Pick::MicKey)),
+                Command::PickTextKey => deferred.push(Deferred::Pick(Pick::TextKey)),
+                Command::PickColourKey => deferred.push(Deferred::Pick(Pick::ColourKey)),
                 Command::OpenPlayer { app_id, title } => self.open_player(&app_id, &title),
                 Command::BackupExport => self.backup_export(),
                 Command::BackupImport => self.backup_import(),

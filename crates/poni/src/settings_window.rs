@@ -29,7 +29,7 @@ use crate::state::AppState;
 use crate::ui::{wid, wid_n, CursorKind, Hit, Input, MouseButton, PillStyle, Ui, PILL_SMALL};
 use crate::version::VERSION;
 use poni_core::geom::{palette, Color, Point, Rect};
-use poni_core::settings::{IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Theme};
+use poni_core::settings::{ColourFormat, IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Theme};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -47,7 +47,7 @@ const TITLE_H: f32 = 30.0;
 const CONTENT_Y: f32 = 70.0;
 /// Sidebar rows.
 const NAV_Y: f32 = 64.0;
-const NAV_H: f32 = 32.0;
+const NAV_H: f32 = 30.0;
 const NAV_GAP: f32 = 2.0;
 const NAV_TILE: f32 = 22.0;
 /// A group's heading in the sidebar.
@@ -158,6 +158,8 @@ pub enum Section {
     Popups,
     Notifications,
     Calendar,
+    /// Text and colour off the screen.
+    ScreenTools,
     Tabs,
     Addons,
     Focus,
@@ -167,7 +169,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 13] = [
+    pub const ALL: [Section; 14] = [
         Section::General,
         Section::Appearance,
         Section::Island,
@@ -176,6 +178,7 @@ impl Section {
         Section::Music,
         Section::Notifications,
         Section::Calendar,
+        Section::ScreenTools,
         Section::Addons,
         Section::Focus,
         Section::Clipboard,
@@ -192,6 +195,7 @@ impl Section {
             Section::Popups => "Pop-ups",
             Section::Notifications => "Notifications",
             Section::Calendar => "Calendar",
+            Section::ScreenTools => "Screen tools",
             Section::Tabs => "Tabs",
             Section::Addons => "Add-ons",
             Section::Focus => "Focus",
@@ -211,6 +215,7 @@ impl Section {
             Section::Popups => "popups",
             Section::Notifications => "notifications",
             Section::Calendar => "calendar",
+            Section::ScreenTools => "screen-tools",
             Section::Tabs => "tabs",
             Section::Addons => "addons",
             Section::Focus => "focus",
@@ -229,6 +234,7 @@ impl Section {
             Section::Popups => Icon::Volume,
             Section::Notifications => Icon::Bell,
             Section::Calendar => Icon::Calendar,
+            Section::ScreenTools => Icon::Open,
             Section::Tabs => Icon::App,
             Section::Addons => Icon::Addons,
             Section::Focus => Icon::Timer,
@@ -248,6 +254,7 @@ impl Section {
             Section::Popups => palette::CYAN,
             Section::Notifications => palette::ORANGE,
             Section::Calendar => palette::RED,
+            Section::ScreenTools => Color::hex(0xA2845E),
             Section::Tabs => palette::GREEN,
             Section::Addons => Color::hex(0x0A84FF),
             Section::Focus => palette::ORANGE,
@@ -350,6 +357,11 @@ pub enum Key {
     LockKey,
     MicShortcut,
     MicKey,
+    SnipText,
+    SnipTextKey,
+    PickColour,
+    PickColourKey,
+    ColourFormat,
     AutoLockFullscreen,
     AutoLockApps,
     PrivacyDot,
@@ -458,6 +470,7 @@ const SONG_TITLE: [(bool, &str); 2] = [(true, "Stays"), (false, "A moment")];
 const PAUSED_LINGER: [(Option<u32>, &str); 5] = [(Some(0), "At once"), (Some(5), "5 s"), (Some(10), "10 s"), (Some(30), "30 s"), (None, "Keep")];
 /// The sung line's size (DIPs): the footnote, body and headline sizes.
 const LYRICS_SIZE: [(u32, &str); 3] = [(12, "Small"), (13, "Normal"), (15, "Large")];
+const COLOUR_FORMATS: [(ColourFormat, &str); 3] = [(ColourFormat::Hex, "HEX"), (ColourFormat::Rgb, "RGB"), (ColourFormat::Hsl, "HSL")];
 const MUSIC_FPS: [(u32, &str); 3] = [(30, "30 fps"), (60, "60 fps"), (0, "Display rate")];
 const SYURUQ_BEFORE: [(u32, &str); 4] = [(0, "Off"), (5, "5 min"), (10, "10 min"), (15, "15 min")];
 const SOUNDS: [(PrayerSound, &str); 3] = [(PrayerSound::Adzan, "Adzan"), (PrayerSound::Tone, "Tone"), (PrayerSound::Silent, "Silent")];
@@ -671,6 +684,24 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             ]
         }
         Section::Addons => vec![Block::Addons],
+        Section::ScreenTools => vec![
+            Block::Group(
+                Some("Copy text"),
+                [switch(Key::SnipText, &format!("Copy text with {}", s.snip_text_key.label()), Some("Drag over anything on the screen; its words go to the clipboard"), s.snip_text)]
+                    .into_iter()
+                    .chain(s.snip_text.then(|| item(Key::SnipTextKey, "Text shortcut", Some("Other apps don't get this combination while it's on"), Ctl::Menu(s.snip_text_key.label().to_string()))))
+                    .collect(),
+            ),
+            Block::Group(
+                Some("Pick a colour"),
+                [switch(Key::PickColour, &format!("Pick a colour with {}", s.pick_colour_key.label()), Some("A magnifier follows the pointer; a click copies the colour"), s.pick_colour)]
+                    .into_iter()
+                    .chain(s.pick_colour.then(|| item(Key::PickColourKey, "Colour shortcut", Some("Other apps don't get this combination while it's on"), Ctl::Menu(s.pick_colour_key.label().to_string()))))
+                    .chain(s.pick_colour.then(|| item(Key::ColourFormat, "Colour format", Some("How the copied colour is written"), Ctl::Choice(names(&COLOUR_FORMATS), chosen(&COLOUR_FORMATS, s.colour_format)))))
+                    .collect(),
+            ),
+            Block::Note("Text is read on this PC by Windows, in your own languages. Nothing is sent anywhere."),
+        ],
         Section::Calendar => vec![
             Block::Group(
                 Some("Hijri"),
@@ -912,6 +943,20 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             st.cmd(Command::PickMicKey);
             return;
         }
+        Key::SnipText => s.snip_text = !s.snip_text,
+        Key::PickColour => s.pick_colour = !s.pick_colour,
+        Key::SnipTextKey => {
+            st.cmd(Command::PickTextKey);
+            return;
+        }
+        Key::PickColourKey => {
+            st.cmd(Command::PickColourKey);
+            return;
+        }
+        Key::ColourFormat => match act {
+            Act::Pick(i) if i < COLOUR_FORMATS.len() => s.colour_format = COLOUR_FORMATS[i].0,
+            _ => return,
+        },
         Key::SmokeOpacity => match act {
             Act::Pick(i) if i < SMOKE_OPACITY.len() => s.smoke_opacity_pct = SMOKE_OPACITY[i].0,
             _ => return,
@@ -2408,6 +2453,9 @@ mod tests {
         let mut st = state();
         // For the idle island's battery row.
         st.power.has_battery = true;
+        // For the screen tools' menus and format.
+        st.settings.snip_text = true;
+        st.settings.pick_colour = true;
         for s in Section::ALL {
             for it in rows(s, &st) {
                 st.cmds.clear();
@@ -2428,6 +2476,8 @@ mod tests {
                     Key::AutoLockApps => assert!(st.cmds.contains(&Command::PickLockApps)),
                     Key::LockKey => assert!(st.cmds.contains(&Command::PickLockKey)),
                     Key::MicKey => assert!(st.cmds.contains(&Command::PickMicKey)),
+                    Key::SnipTextKey => assert!(st.cmds.contains(&Command::PickTextKey)),
+                    Key::PickColourKey => assert!(st.cmds.contains(&Command::PickColourKey)),
                     Key::StartPage => assert!(st.cmds.contains(&Command::PickStartPage)),
                     Key::BackupExport => assert!(st.cmds.contains(&Command::BackupExport)),
                     Key::BackupImport => assert!(st.cmds.is_empty(), "the first press only asks"),
@@ -2577,11 +2627,11 @@ mod tests {
 
     #[test]
     fn the_sidebar_has_room_for_every_section_at_full_height() {
-        // Every section but About is a row from the top, About sits 12 DIPs
-        // above the card's bottom (`draw_sidebar`), with Prayer times
-        // shown.
+        // Every section but About is a row from the top, under its group's
+        // heading, About sits 12 DIPs above the card's bottom
+        // (`draw_sidebar`), with every add-on's section shown.
         let rows = (Section::ALL.len() - 1) as f32;
-        let last = NAV_Y + rows * (NAV_H + NAV_GAP) - NAV_GAP;
+        let last = NAV_Y - 8.0 + 2.0 * NAV_HEAD + rows * (NAV_H + NAV_GAP) - NAV_GAP;
         assert!(last + NAV_GAP <= CARD_H - 12.0 - NAV_H, "Windows: {last}");
     }
 

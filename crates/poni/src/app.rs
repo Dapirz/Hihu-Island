@@ -16,6 +16,7 @@ mod placement;
 mod popups;
 mod prayers;
 mod screen_time;
+mod snip;
 mod selftest_hooks;
 mod settings_ui;
 
@@ -46,7 +47,7 @@ use poni_core::frametime::{ambient_divisor, trace_line, worst_note, worst_window
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::prayer::{Due, PlaceList, Prayer, PrayerMoment};
 use poni_core::settings::{IdleStyle, PrayerSound, Settings, Theme};
-use poni_core::settings::{LockKey, MicKey, MonitorChoice};
+use poni_core::settings::{ColourKey, LockKey, MicKey, MonitorChoice, TextKey};
 use poni_core::store::{load_json, save_json_atomic, LoadOutcome, Store};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -112,6 +113,9 @@ const HOTKEY_SCRIPT: i32 = 2;
 const HOTKEY_LOCK: i32 = 3;
 /// Ctrl+Alt+M: mute the microphone or unmute it (Settings > Pop-ups).
 const HOTKEY_MIC: i32 = 4;
+/// Ctrl+Alt+T and Ctrl+Alt+C: the screen tools (Settings > Screen tools).
+const HOTKEY_TEXT: i32 = 5;
+const HOTKEY_COLOUR: i32 = 6;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -136,6 +140,8 @@ enum Picked {
     LockApp(poni_core::settings::LockApp),
     LockKey(LockKey),
     MicKey(MicKey),
+    TextKey(TextKey),
+    ColourKey(ColourKey),
     /// None: the last open tab.
     StartPage(Option<PageKind>),
 }
@@ -146,6 +152,8 @@ pub enum Pick {
     LockApps,
     LockKey,
     MicKey,
+    TextKey,
+    ColourKey,
     StartPage,
 }
 
@@ -608,6 +616,13 @@ pub struct App {
     /// The same two for the mute shortcut.
     mic_hotkey: Option<MicKey>,
     mic_hotkey_failed: bool,
+    /// The screen tools' combinations, as registered.
+    text_hotkey: Option<TextKey>,
+    colour_hotkey: Option<ColourKey>,
+    /// A registration failure of theirs that was logged.
+    snip_hotkey_failed: [bool; 2],
+    /// The overlay, from the shortcut until its answer.
+    snip: Option<services::snip::Snip>,
     /// Who uses the microphone, watched while the privacy dot is on.
     mic_watch: Option<services::camera::Camera>,
     /// Looks left for a language switch after its keys.
@@ -796,6 +811,10 @@ impl App {
             lock_hotkey_failed: false,
             mic_hotkey: None,
             mic_hotkey_failed: false,
+            text_hotkey: None,
+            colour_hotkey: None,
+            snip_hotkey_failed: [false; 2],
+            snip: None,
             language_looks: 0,
             osd_looks: 0,
             rested: false,
@@ -820,6 +839,7 @@ impl App {
             self.sync_keys();
             self.sync_lock_hotkey();
             self.sync_mic_hotkey();
+            self.sync_snip_hotkeys();
             self.sync_front_reports();
             // Pop-ups an earlier copy hid and couldn't put back (it ended
             // without quitting) come back now when Notifications won't run
@@ -950,6 +970,10 @@ impl App {
                 let _ = UnregisterHotKey(self.helper, HOTKEY_MIC);
             }
         }
+        if let Some(s) = self.snip.take() {
+            s.cancel();
+        }
+        self.drop_snip_hotkeys();
         self.glass.stop(self.hwnd, &mut self.gfx);
         if let Some(t) = self.tray.take() {
             t.remove();

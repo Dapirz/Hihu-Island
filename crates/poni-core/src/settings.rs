@@ -153,6 +153,97 @@ impl MicKey {
     }
 }
 
+/// The keys that read text off the screen (Settings > Screen tools). All
+/// hold Ctrl and Alt, and none is one the lock or the mute can take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextKey {
+    #[serde(rename = "ctrl_alt_shift_t")]
+    CtrlAltShiftT,
+    #[serde(rename = "ctrl_alt_f9")]
+    CtrlAltF9,
+    /// Ctrl+Alt+T, and what a value this version doesn't know reads as
+    /// (`other` has to be the last variant).
+    #[default]
+    #[serde(other, rename = "ctrl_alt_t")]
+    CtrlAltT,
+}
+
+impl TextKey {
+    pub const ALL: [TextKey; 3] = [TextKey::CtrlAltT, TextKey::CtrlAltShiftT, TextKey::CtrlAltF9];
+
+    /// As written on screen.
+    pub fn label(self) -> &'static str {
+        match self {
+            TextKey::CtrlAltT => "Ctrl+Alt+T",
+            TextKey::CtrlAltShiftT => "Ctrl+Alt+Shift+T",
+            TextKey::CtrlAltF9 => "Ctrl+Alt+F9",
+        }
+    }
+
+    /// Whether Shift is held with Ctrl and Alt.
+    pub fn shift(self) -> bool {
+        self == TextKey::CtrlAltShiftT
+    }
+
+    /// The Windows virtual-key code of the last key.
+    pub fn vk(self) -> u32 {
+        match self {
+            TextKey::CtrlAltT | TextKey::CtrlAltShiftT => 0x54,
+            TextKey::CtrlAltF9 => 0x78,
+        }
+    }
+}
+
+/// The keys that pick a colour off the screen, as [`TextKey`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColourKey {
+    #[serde(rename = "ctrl_alt_shift_c")]
+    CtrlAltShiftC,
+    #[serde(rename = "ctrl_alt_f10")]
+    CtrlAltF10,
+    #[default]
+    #[serde(other, rename = "ctrl_alt_c")]
+    CtrlAltC,
+}
+
+impl ColourKey {
+    pub const ALL: [ColourKey; 3] = [ColourKey::CtrlAltC, ColourKey::CtrlAltShiftC, ColourKey::CtrlAltF10];
+
+    /// As written on screen.
+    pub fn label(self) -> &'static str {
+        match self {
+            ColourKey::CtrlAltC => "Ctrl+Alt+C",
+            ColourKey::CtrlAltShiftC => "Ctrl+Alt+Shift+C",
+            ColourKey::CtrlAltF10 => "Ctrl+Alt+F10",
+        }
+    }
+
+    /// Whether Shift is held with Ctrl and Alt.
+    pub fn shift(self) -> bool {
+        self == ColourKey::CtrlAltShiftC
+    }
+
+    /// The Windows virtual-key code of the last key.
+    pub fn vk(self) -> u32 {
+        match self {
+            ColourKey::CtrlAltC | ColourKey::CtrlAltShiftC => 0x43,
+            ColourKey::CtrlAltF10 => 0x79,
+        }
+    }
+}
+
+/// How a picked colour is written when copied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColourFormat {
+    #[serde(rename = "rgb")]
+    Rgb,
+    #[serde(rename = "hsl")]
+    Hsl,
+    #[default]
+    #[serde(other, rename = "hex")]
+    Hex,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MonitorChoice {
@@ -328,6 +419,14 @@ pub struct Settings {
     pub mic_shortcut: bool,
     /// The combination that shortcut is (Ctrl+Alt+M unless picked).
     pub mic_key: MicKey,
+    /// A global shortcut drags a box on the screen and copies the text in it
+    /// (off unless switched on).
+    pub snip_text: bool,
+    pub snip_text_key: TextKey,
+    /// A global shortcut picks a colour off the screen (off unless switched on).
+    pub pick_colour: bool,
+    pub pick_colour_key: ColourKey,
+    pub colour_format: ColourFormat,
     /// A pop-up when an app turns the camera on, and when it goes off.
     pub hud_camera: bool,
     /// A dot on the closed island while an app uses the camera (green) or
@@ -547,6 +646,11 @@ impl Default for Settings {
             hud_mic: true,
             mic_shortcut: false,
             mic_key: MicKey::default(),
+            snip_text: false,
+            snip_text_key: TextKey::default(),
+            pick_colour: false,
+            pick_colour_key: ColourKey::default(),
+            colour_format: ColourFormat::default(),
             hud_camera: true,
             privacy_dot: false,
             open_on_click: false,
@@ -716,6 +820,27 @@ mod tests {
         let s = s.sanitized();
         assert_eq!(s.lyrics_device_offsets, vec![DeviceOffset { id: "b".into(), ms: -5000 }]);
         assert!(s.hud_output && s.pause_on_unplug);
+    }
+
+    #[test]
+    fn the_screen_tools_are_off_and_their_keys_are_their_own() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.snip_text && !old.pick_colour);
+        assert_eq!((old.snip_text_key, old.pick_colour_key, old.colour_format), (TextKey::CtrlAltT, ColourKey::CtrlAltC, ColourFormat::Hex));
+        let mut taken: Vec<(bool, u32)> = LockKey::ALL.iter().map(|k| (k.shift(), k.vk())).collect();
+        taken.extend(MicKey::ALL.iter().map(|k| (k.shift(), k.vk())));
+        for k in TextKey::ALL.iter().map(|k| (k.shift(), k.vk(), k.label())).chain(ColourKey::ALL.iter().map(|k| (k.shift(), k.vk(), k.label()))) {
+            assert!(!taken.contains(&(k.0, k.1)), "{}", k.2);
+            taken.push((k.0, k.1));
+        }
+        for k in TextKey::ALL {
+            assert_eq!(serde_json::from_str::<TextKey>(&serde_json::to_string(&k).unwrap()).unwrap(), k);
+        }
+        for k in ColourKey::ALL {
+            assert_eq!(serde_json::from_str::<ColourKey>(&serde_json::to_string(&k).unwrap()).unwrap(), k);
+        }
+        let odd: Settings = serde_json::from_str(r#"{"snip_text_key":"win_t","pick_colour_key":"x","colour_format":"cmyk"}"#).unwrap();
+        assert_eq!((odd.snip_text_key, odd.pick_colour_key, odd.colour_format), (TextKey::CtrlAltT, ColourKey::CtrlAltC, ColourFormat::Hex));
     }
 
     #[test]

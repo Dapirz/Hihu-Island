@@ -34,6 +34,8 @@ pub enum HudTag {
     Lock,
     Language,
     Brightness,
+    /// The screen tools: what they copied, or why nothing.
+    Snip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +113,7 @@ fn hud_tag(k: &HudKind) -> HudTag {
         HudKind::Brightness { .. } => HudTag::Brightness,
         HudKind::Mic { .. } | HudKind::NoMic => HudTag::Lock,
         HudKind::Camera { .. } => HudTag::Language,
+        HudKind::TextCopied { .. } | HudKind::ColourCopied { .. } | HudKind::SnipNote { .. } => HudTag::Snip,
     }
 }
 
@@ -526,6 +529,7 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
         Mode::Hud(HudTag::Lock) => Geom::new(240.0, 40.0, 19.0),
         Mode::Hud(HudTag::Language) => Geom::new(300.0, 40.0, 19.0),
         Mode::Hud(HudTag::Brightness) => Geom::new(316.0, 40.0, 19.0),
+        Mode::Hud(HudTag::Snip) => Geom::new(380.0, 40.0, 19.0),
         Mode::Notice if notice_card(st) => card_geom(st),
         Mode::Notice => Geom::new(372.0, 52.0, 24.0),
         Mode::Expanded(p) => {
@@ -1162,6 +1166,28 @@ fn draw_hud(ui: &mut Ui, st: &mut AppState, body: Rect) {
             ui.c.icon(Icon::Mic, icon_r, palette::TEXT_DIM);
             ui.c.text("Microphone", Rect::new(body.x + 46.0, body.y, 140.0, body.h), &label_st);
             ui.c.text("Not found", Rect::new(body.right() - HUD_PAD - 80.0, body.y, 80.0, body.h), &label_st.color(palette::TEXT_DIM).right());
+        }
+        HudKind::TextCopied { preview } => {
+            ui.c.icon(Icon::Clipboard, icon_r, palette::TEXT);
+            let x = body.x + 46.0;
+            let label = "Text copied";
+            let lw = ui.c.measure(label, &label_st, 200.0).0;
+            ui.c.text(label, Rect::new(x, body.y, lw + 2.0, body.h), &label_st);
+            let px = x + lw + 12.0;
+            ui.c.text(&preview, Rect::new(px, body.y, (body.right() - HUD_PAD - px).max(0.0), body.h), &TextStyle::body().color(palette::TEXT_DIM).right());
+        }
+        HudKind::ColourCopied { rgb: [r, g, b], value } => {
+            // The hairline keeps a black swatch visible on the black island.
+            let c = Point::new(icon_r.center().x, cy);
+            ui.c.fill_circle(c, 10.0, Color::white(0.35));
+            ui.c.fill_circle(c, 9.0, Color::hex(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)));
+            ui.c.text("Colour copied", Rect::new(body.x + 46.0, body.y, 120.0, body.h), &label_st);
+            let x = body.x + 46.0 + 120.0;
+            ui.c.text(&value, Rect::new(x, body.y, (body.right() - HUD_PAD - x).max(0.0), body.h), &label_st.tabular().color(palette::TEXT_DIM).right());
+        }
+        HudKind::SnipNote { note } => {
+            ui.c.icon(Icon::Clipboard, icon_r, palette::TEXT_DIM);
+            ui.c.text(note, Rect::new(body.x + 46.0, body.y, (body.w - 46.0 - HUD_PAD).max(0.0), body.h), &label_st);
         }
         HudKind::Lock { key, on } => {
             ui.c.icon(Icon::Keyboard, icon_r, palette::TEXT);

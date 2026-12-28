@@ -89,6 +89,8 @@ pub enum AppEvent {
     ClipboardText(String),
     /// A picture copied in another app, its files written (the same listener).
     ClipboardPicture { image: poni_core::cliphist::ClipImage, at_unix: i64 },
+    /// The screen tools' overlay is done (`services::snip`).
+    Snip(crate::services::snip::Outcome),
     /// A kept picture read back, to put on the clipboard now.
     ClipboardReady { ticket: u64, png: Vec<u8>, dib: Vec<u8> },
     /// A Clipboard row's thumbnail (None: its file can't be read).
@@ -165,6 +167,7 @@ impl AppEvent {
             AppEvent::ClipboardText(..) => "AppEvent::ClipboardText",
             AppEvent::ClipboardPicture { .. } => "AppEvent::ClipboardPicture",
             AppEvent::ClipboardReady { .. } => "AppEvent::ClipboardReady",
+            AppEvent::Snip(..) => "AppEvent::Snip",
             AppEvent::ClipThumb { .. } => "AppEvent::ClipThumb",
             AppEvent::Media(..) => "AppEvent::Media",
             AppEvent::Ping(..) => "AppEvent::Ping",

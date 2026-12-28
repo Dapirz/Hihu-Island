@@ -44,6 +44,9 @@ features = [
     "Foundation",
     "Foundation_Collections",
     "Foundation_Numerics",
+    # Screen tools: Windows' own text reader (services/snip.rs).
+    "Graphics_Imaging",
+    "Media_Ocr",
     "Globalization",
     "Media",
     "Media_Control",

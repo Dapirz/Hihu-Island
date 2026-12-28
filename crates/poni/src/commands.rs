@@ -88,6 +88,9 @@ pub enum Command {
     PickLockKey,
     /// Settings > Pop-ups > Mute shortcut: the menu of key combinations.
     PickMicKey,
+    /// Settings > Screen tools: the menus of key combinations.
+    PickTextKey,
+    PickColourKey,
     /// The Music page's cover: bring the playing app (its AppUserModelID) to
     /// the front; the song's title picks among its windows.
     OpenPlayer { app_id: String, title: String },

@@ -237,6 +237,10 @@ impl App {
     /// Raises the island when a window sits above it or it lost its topmost
     /// style, and logs each culprit once.
     pub(super) fn raise_if_covered(&mut self) {
+        // The screen tools' overlay lies over everything, the island too.
+        if self.snip.as_ref().is_some_and(|s| s.open()) {
+            return;
+        }
         let topmost = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0;
         let above = services::fullscreen::window_above(self.hwnd);
         if topmost && above.is_none() {

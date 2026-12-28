@@ -31,6 +31,7 @@ pub mod script;
 pub mod settings;
 pub mod sha256;
 pub mod shelf;
+pub mod snip;
 pub mod spot;
 pub mod spring;
 pub mod store;

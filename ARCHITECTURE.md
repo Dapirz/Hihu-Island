@@ -37,7 +37,7 @@ Keep it light (see AGENTS.md): nothing runs at rest unless its feature is on.
 | `app/opening` | hover, expand, collapse, make way for the pointer |
 | `app/lock` | full-screen apps, the island lock |
 | `app/popups` | keys, Windows' own pop-up, microphone, ping, net speed, the script reader |
-| `app/screen_time`, `app/clipboard`, `app/prayers`, `app/agenda`, `app/notices` | those features' side of the app |
+| `app/snip`, `app/screen_time`, `app/clipboard`, `app/prayers`, `app/agenda`, `app/notices` | those features' side of the app |
 | `app/frame` | `tick`, `frame`, the wake timers |
 | `app/selftest_hooks` | what the self-test drives |
 | `state.rs`, `events.rs`, `commands.rs` | the shared contracts |
@@ -78,7 +78,7 @@ changed). Pages never call services; they push a `Command`, run after the frame.
 | `poni-clip` | Clipboard add-on on |
 | `poni-backdrop` | Glass theme, while the island can be seen and no full-screen app is in front |
 | `poni-thumbs` | from the first Shelf thumbnail |
-| `poni-shell`, `poni-cities`, `poni-location`, `poni-romaji`, `poni-notify-*`, `poni-screen-*`, `poni-clip-*` (saving the history; keeping, copying back, showing and deleting its pictures), `autostart` | for one job, then gone |
+| `poni-snip` (the screen tools' overlay and its text reading), `poni-shell`, `poni-cities`, `poni-location`, `poni-romaji`, `poni-notify-*`, `poni-screen-*`, `poni-clip-*` (saving the history; keeping, copying back, showing and deleting its pictures), `autostart` | for one job, then gone |
 
 Without a thread of their own: the keyboard hook (`services/keys.rs`, installed only
 while a pop-up needs it), the notification listener (Windows calls it; exists only while

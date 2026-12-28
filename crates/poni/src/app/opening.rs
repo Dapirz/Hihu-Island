@@ -26,6 +26,7 @@ impl App {
             }
             self.retry_lock_hotkey();
             self.retry_mic_hotkey();
+            self.retry_snip_hotkeys();
             self.st.ui.ping_graph = false;
             self.cancel_hover();
             if self.st.page == PageKind::Notifications {

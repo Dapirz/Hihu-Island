@@ -21,6 +21,7 @@ impl App {
     pub(super) fn open_settings_window(&mut self, section: Option<Section>, deferred: &mut Vec<Deferred>) {
         self.retry_lock_hotkey();
         self.retry_mic_hotkey();
+        self.retry_snip_hotkeys();
         match self.settings_win.as_mut() {
             Some(w) => {
                 if let Some(s) = section {
@@ -405,6 +406,10 @@ impl App {
         if (before.mic_shortcut, before.mic_key) != (self.st.settings.mic_shortcut, self.st.settings.mic_key) && self.selftest.is_none() {
             self.sync_mic_hotkey();
         }
+        let tools = |s: &Settings| (s.snip_text, s.snip_text_key, s.pick_colour, s.pick_colour_key);
+        if tools(before) != tools(&self.st.settings) && self.selftest.is_none() {
+            self.sync_snip_hotkeys();
+        }
         // The island's own lock: a full-screen app in front, or a picked app.
         if (before.auto_lock_fullscreen, &before.auto_lock_apps) != (self.st.settings.auto_lock_fullscreen, &self.st.settings.auto_lock_apps) {
             // Locked or not under the settings from before the change.
@@ -471,6 +476,15 @@ impl App {
                 MicKey::ALL.iter().map(|k| Picked::MicKey(*k)).collect(),
                 MicKey::ALL.iter().map(|k| (k.label().to_string(), *k == s.mic_key)).collect(),
             ),
+            // Settings > Screen tools, the same way.
+            Pick::TextKey => (
+                TextKey::ALL.iter().map(|k| Picked::TextKey(*k)).collect(),
+                TextKey::ALL.iter().map(|k| (k.label().to_string(), *k == s.snip_text_key)).collect(),
+            ),
+            Pick::ColourKey => (
+                ColourKey::ALL.iter().map(|k| Picked::ColourKey(*k)).collect(),
+                ColourKey::ALL.iter().map(|k| (k.label().to_string(), *k == s.pick_colour_key)).collect(),
+            ),
             // Settings > Tabs > Opens on: the last open tab, or one of the tabs.
             Pick::StartPage => {
                 let pages = crate::settings_window::start_pages(&self.st);
@@ -502,6 +516,8 @@ impl App {
                 }
                 Picked::LockKey(k) => s.lock_key = k,
                 Picked::MicKey(k) => s.mic_key = k,
+                Picked::TextKey(k) => s.snip_text_key = k,
+                Picked::ColourKey(k) => s.pick_colour_key = k,
                 Picked::StartPage(Some(p)) => {
                     s.remember_page = false;
                     s.start_page = p.key().to_string();

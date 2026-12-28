@@ -194,6 +194,12 @@ pub enum HudKind {
     NoMic,
     /// The camera came on for an app, or went off.
     Camera { on: bool, app: String },
+    /// Text read off the screen is on the clipboard; its first words.
+    TextCopied { preview: String },
+    /// A colour picked off the screen is on the clipboard.
+    ColourCopied { rgb: [u8; 3], value: String },
+    /// Why the screen tools copied nothing.
+    SnipNote { note: &'static str },
 }
 
 #[derive(Clone, Debug, PartialEq)]

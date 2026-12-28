@@ -538,6 +538,11 @@ fn evaluate(w: &Watch, hint: Option<HMONITOR>) -> Verdict {
     // out of full screen for a moment, raising and unlocking the island.
     let mon = island_monitor(w, hint);
     let rect = monitor_rect(mon);
+    // The screen tools' overlay is over a still picture of what was there: a
+    // game stays full screen under it, and nothing else becomes one.
+    if !front.is_invalid() && class_name(front) == crate::services::snip::CLASS_NAME {
+        return if w.fullscreen.get() { Verdict::on("the screen tools are over it", w.decided.get()) } else { Verdict::off() };
+    }
     // (Only while the window that made it full-screen still covers the
     // monitor: one that closed or minimized ends it at once.)
     let kept = w.decided.get();

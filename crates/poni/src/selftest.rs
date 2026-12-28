@@ -384,6 +384,9 @@ enum Scene {
     BluetoothHud,
     /// Windows switched the sound to headphones.
     OutputHud,
+    TextCopiedHud,
+    ColourCopiedHud,
+    NoReaderHud,
     Page(PageKind),
     /// The shelf while files are dragged over the island.
     ShelfDrop,
@@ -605,7 +608,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 90] = [
+const SCENES: [Scene; 93] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -727,6 +730,10 @@ const SCENES: [Scene; 90] = [
     Scene::ClipPictures,
     Scene::ClipPicturesEnd,
     Scene::ClipEmpty,
+    // The screen tools' pop-ups.
+    Scene::TextCopiedHud,
+    Scene::ColourCopiedHud,
+    Scene::NoReaderHud,
 ];
 
 impl Scene {
@@ -741,6 +748,9 @@ impl Scene {
             Scene::ChargingHud => "charging-hud".into(),
             Scene::BluetoothHud => "bluetooth-hud".into(),
             Scene::OutputHud => "output-hud".into(),
+            Scene::TextCopiedHud => "text-copied-hud".into(),
+            Scene::ColourCopiedHud => "colour-copied-hud".into(),
+            Scene::NoReaderHud => "no-reader-hud".into(),
             Scene::FocusIdle => "page-focus-idle".into(),
             Scene::PrayerPickerPoint => "page-prayer-picker-point".into(),
             Scene::ClipPictures => "page-clipboard-pictures".into(),
@@ -2268,6 +2278,9 @@ impl SelfTest {
             }
             Scene::OutputHud => Some(Hud { kind: HudKind::Output { name: "WH-1000XM4".into(), headphones: true }, until }),
             Scene::LowBatteryHud => Some(Hud { kind: HudKind::LowBattery { percent: LOW_BATTERY }, until }),
+            Scene::TextCopiedHud => Some(Hud { kind: HudKind::TextCopied { preview: poni_core::snip::preview("Invoice 2041 is due on Friday, please send it to the finance team before noon") }, until }),
+            Scene::ColourCopiedHud => Some(Hud { kind: HudKind::ColourCopied { rgb: [31, 111, 235], value: "rgb(31, 111, 235)".into() }, until }),
+            Scene::NoReaderHud => Some(Hud { kind: HudKind::SnipNote { note: crate::services::snip::NO_READER }, until }),
             Scene::CapsTimer => Some(Hud { kind: HudKind::Lock { key: "Caps Lock", on: true }, until }),
             _ => None,
         };
