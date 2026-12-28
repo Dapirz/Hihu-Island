@@ -814,7 +814,8 @@ fn draw_nudge(ui: &mut Ui, col: Rect, credit: &str, other: Option<&str>, row_tak
     let r = if in_row { Rect::new(right - w, col.bottom() - CREDIT_H, w, CREDIT_H) } else { Rect::new(col.right() - w, col.y, w, CREDIT_H) };
     if !in_row {
         // Over the lines: a backing keeps it readable.
-        ui.c.with_alpha(alpha, |c| c.fill_rrect(r.inset(-3.0, -1.0), 7.0, Color::black(0.85)));
+        let ground = ui.c.ground_at(r.center().y).with_alpha(0.85);
+        ui.c.with_alpha(alpha, |c| c.fill_rrect(r.inset(-3.0, -1.0), 7.0, ground));
     }
     let part = |ui: &mut Ui, id: &str, at: Rect, label: &str, click: bool| {
         let resp = click.then(|| ui.button(wid(id), at.inset(-1.0, -4.0)));

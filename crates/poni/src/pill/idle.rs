@@ -188,8 +188,9 @@ pub fn battery_glyph(c: &mut Canvas, r: Rect, percent: u8, charging: bool) {
     }
     if charging {
         // The bolt (6 x 8, Icon::Bolt's shape) with a 1 DIP edge of the
-        // island's own black cut around it, so it reads on the fill.
+        // island's own ground cut around it, so it reads on the fill.
         let mid = body.center();
+        let ground = c.ground_at(mid.y);
         let pts = [(0.6, -4.0), (-3.0, 0.674), (-0.343, 0.674), (-0.9, 4.0), (3.0, -0.674), (0.3, -0.674)];
         let mut segs: Vec<Seg> = Vec::with_capacity(pts.len() + 1);
         for (i, (dx, dy)) in pts.iter().enumerate() {
@@ -197,7 +198,7 @@ pub fn battery_glyph(c: &mut Canvas, r: Rect, percent: u8, charging: bool) {
             segs.push(if i == 0 { Seg::MoveTo(x, y) } else { Seg::LineTo(x, y) });
         }
         segs.push(Seg::Close);
-        c.path(&segs, Some(palette::ISLAND), Some((palette::ISLAND, 2.0 * s)));
+        c.path(&segs, Some(ground), Some((ground, 2.0 * s)));
         c.path(&segs, Some(Color::white(1.0)), None);
     }
 }

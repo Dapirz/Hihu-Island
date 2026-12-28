@@ -2,6 +2,7 @@
 
 use super::*;
 use super::music::tinted;
+use crate::gfx::Ground;
 use crate::{aurora, edge};
 
 /// How far under the closed island the Glass theme's screen copy reaches
@@ -322,6 +323,16 @@ impl App {
             self.gfx.set_look(pill::look(&self.st));
             None
         };
+        // What pages fade into: the body's colour as it is painted below
+        // (opaque; Glass and Diorama have their own ground).
+        let ground = if theme == Theme::Aurora && !hidden_idle && !making_way_strip {
+            Ground::Aurora { top: body.y, h: body.h, tint: self.tint }
+        } else if matches!(theme, Theme::Glass | Theme::Diorama) {
+            Ground::Flat(palette::ISLAND)
+        } else {
+            Ground::Flat(tinted(palette::ISLAND, self.tint))
+        };
+        self.gfx.set_ground(ground);
         let (repaint, anim, focus, ui_live) = match self.gfx.begin(dirty) {
             Ok(mut canvas) => {
                 if self.expanded && !canvas.on_gpu() {

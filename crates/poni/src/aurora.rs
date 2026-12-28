@@ -1,10 +1,11 @@
 //! Aurora's ground: Classic's island, black at the top (so it meets the
 //! bezel) and fading at the bottom into a deep colour: indigo, or while a song
 //! is on the closed island a deep shade of its cover (Settings > Music and
-//! lyrics > Cover's colour, eased in and out as the other themes' shade is).
+//! lyrics > Cover's colour, eased in and out as the other themes' shade is);
+//! an open page keeps the colour the closed island has.
 //!
-//! An open page keeps mostly black, the colour only faintly along its last
-//! [`CALM`] DIPs, so text and buttons keep their contrast. The two looks are
+//! An open page keeps mostly black, the colour only along its last [`CALM`]
+//! DIPs, so text and buttons keep their contrast. The two looks are
 //! one function of the island's height, so a morph between closed and open
 //! never jumps. Every stop is opaque (see `Canvas::fill_path_stops`).
 
@@ -23,8 +24,9 @@ const MAX_LUMINANCE: f32 = 0.10;
 const BLACK_TO: f32 = 0.25;
 /// Open, the colour shows only along this much at the bottom (DIPs)...
 const CALM: f32 = 105.0;
-/// ...and this much of its strength.
-const CALM_STRENGTH: f32 = 0.45;
+/// ...and this much of its strength, so the bottom reads as the closed
+/// island's colour (the shade's luminance cap keeps words readable).
+const CALM_STRENGTH: f32 = 0.80;
 /// The island is open from the first height to the second (the closed
 /// island's cards stop under it, the smallest page is above it).
 const OPENING: (f32, f32) = (150.0, 230.0);
@@ -95,7 +97,8 @@ pub fn stops(h: f32, tint: (Color, f32)) -> [(f32, Color); 3] {
     [(0.0, black), ((black_to / h).clamp(0.0, 0.99), black), (1.0, bottom)]
 }
 
-/// The colour `y` DIPs below the top of a body `h` tall (self-test).
+/// The colour `y` DIPs below the top of a body `h` tall (what pages fade
+/// into).
 pub fn color_at(h: f32, y: f32, tint: (Color, f32)) -> Color {
     let [_, (from, black), (_, bottom)] = stops(h, tint);
     let t = ((y / h.max(1.0) - from) / (1.0 - from)).clamp(0.0, 1.0);
@@ -167,7 +170,7 @@ mod tests {
         let tint = (Color::hex(0xD85A30), 1.0);
         let [top, black, bottom] = stops(32.0, tint);
         assert_eq!((top.1, black.0, black.1, bottom.1), (Color::black(1.0), 0.25, Color::black(1.0), shade(tint.0)));
-        // The open card: the last 105 DIPs, at under half strength.
+        // The open card: the last 105 DIPs, nearly at full strength.
         let [_, black, bottom] = stops(400.0, tint);
         assert!((black.0 * 400.0 - (400.0 - CALM)).abs() < 0.01);
         assert_eq!(bottom.1, Color::lerp(Color::black(1.0), shade(tint.0), CALM_STRENGTH));

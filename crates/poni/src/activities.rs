@@ -482,6 +482,24 @@ pub fn song_shows(m: &Mode, st: &AppState) -> bool {
     matches!(top_activity(m, st), Some(Activity::Media | Activity::MediaTimer))
 }
 
+/// The island takes the song's colours in `m` (the cover's shade, Edge light's
+/// ring): [`song_shows`], and on an open page as the closed island resting
+/// behind it would, so opening or closing never changes the colour.
+pub fn song_colours(m: &Mode, st: &AppState) -> bool {
+    match m {
+        Mode::Expanded(_) => song_shows(&resting_mode(st), st),
+        _ => song_shows(m, st),
+    }
+}
+
+/// The cover's colour the island should take in `m` ([`song_colours`]):
+/// none with Cover's colour off, and none in Glass (the screen behind), Diorama
+/// (its picture) and Edge light (its ground stays black).
+pub fn cover_colour(m: &Mode, st: &AppState) -> Option<Color> {
+    let fits = st.settings.cover_tint && !matches!(st.settings.theme, Theme::Glass | Theme::Diorama | Theme::EdgeLight);
+    st.media.as_ref().and_then(|m| m.art_color).filter(|_| fits && song_colours(m, st))
+}
+
 /// The Hidden idle look's island, which a stepped-aside island takes too: a
 /// strip at the top edge, drawn invisible, that catches the pointer there.
 fn hidden_strip() -> Geom {
@@ -532,10 +550,9 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
         let phase = now % BLINK_PERIOD;
         consider(if phase < BLINK_LEN { now - phase + BLINK_LEN } else { now - phase + BLINK_PERIOD });
     }
-    if !matches!(m, Mode::Expanded(_)) {
-        if let Some(end) = media_grace_end(st) {
-            consider(end);
-        }
+    // (On an open page too: the song's colours go when its linger ends.)
+    if let Some(end) = media_grace_end(st) {
+        consider(end);
     }
     // What runs above a pop-up's row changes on its own as before.
     if let Some(t) = popup_top(m, st).and_then(|(top, _)| next_wake(&top, st)) {
@@ -1497,6 +1514,41 @@ mod tests {
             st.lyrics = LyricsState { track_key: key, status: LyricsStatus::Found, lyrics: Some(parse_lrc(l)), source: "Sample".into(), ..Default::default() };
         }
         st
+    }
+
+    #[test]
+    fn an_open_page_takes_the_colours_of_the_closed_island_behind_it() {
+        let page = Mode::Expanded(PageKind::Tasks);
+        let same = |st: &AppState| {
+            assert_eq!(cover_colour(&page, st), cover_colour(&resting_mode(st), st));
+            let closed = song_colours(&resting_mode(st), st);
+            assert_eq!(song_colours(&page, st), closed);
+            closed
+        };
+        let mut st = playing(None);
+        let cover = Color::hex(0xD85A30);
+        st.media.as_mut().unwrap().art_color = Some(cover);
+        assert!(same(&st));
+        assert_eq!(cover_colour(&page, &st), Some(cover));
+        // Cover's colour off: none, open or closed (the ring still follows).
+        st.settings.cover_tint = false;
+        assert!(same(&st));
+        assert_eq!(cover_colour(&page, &st), None);
+        st.settings.cover_tint = true;
+        for theme in [Theme::Glass, Theme::Diorama, Theme::EdgeLight] {
+            st.settings.theme = theme;
+            assert_eq!(cover_colour(&page, &st), None, "{theme:?}");
+        }
+        st.settings.theme = Theme::Aurora;
+        // Paused: still the song's while it lingers, not after.
+        st.media.as_mut().unwrap().timeline = Timeline::new(12.0, 200.0, 0.0, false);
+        st.settings.paused_linger_s = Some(5);
+        st.media_paused_at = Some(st.now);
+        assert!(same(&st));
+        st.now += 6.0;
+        assert!(!same(&st));
+        st.media = None;
+        assert!(!same(&st));
     }
 
     #[test]

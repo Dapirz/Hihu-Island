@@ -4,8 +4,9 @@
 //! clockwise, how far something has got: the song on the closed island (in the
 //! cover's colour, dimmed while paused), the volume or the brightness, the
 //! battery in its pop-up, the focus timer, or what's left of the countdown to
-//! a prayer. Everything else (the resting island, notices, pages) is the track
-//! alone, which doesn't move. The share is measured along the path, through
+//! a prayer. An open page keeps the song's ring if the closed island would
+//! show the song. Everything else (the resting island, notices, other pages)
+//! is the track alone, which doesn't move. The share is measured along the path, through
 //! the straight parts and the corner arcs alike, for a capsule and a card.
 //!
 //! The ring follows what it shows exactly; only a jump (another source, a
@@ -107,6 +108,10 @@ pub fn target(mode: &Mode, st: &AppState) -> Target {
             HudKind::LowBattery { percent } => return power_target(percent, palette::RED),
             _ => {}
         }
+    }
+    // An open page keeps the song's ring, and only the song's.
+    if matches!(mode, Mode::Expanded(_)) {
+        return if activities::song_colours(mode, st) { song(st) } else { Target::NOTHING };
     }
     // Else what's on top of the closed island: the song, the timer, or a
     // countdown with nothing else running.
@@ -504,7 +509,20 @@ mod tests {
         let st = state();
         assert_eq!(target(&Mode::Idle, &st), Target::NOTHING);
         assert_eq!(target(&Mode::Notice, &st), Target::NOTHING);
-        assert_eq!(target(&Mode::Expanded(crate::pages::PageKind::Media), &song_state(true, 200.0)), Target::NOTHING);
+        assert_eq!(target(&Mode::Expanded(crate::pages::PageKind::Media), &state()), Target::NOTHING);
+    }
+
+    #[test]
+    fn an_open_page_keeps_the_songs_ring_and_only_that() {
+        let page = Mode::Expanded(crate::pages::PageKind::Tasks);
+        for st in [song_state(true, 200.0), song_state(false, 200.0)] {
+            // Paused past its linger, the closed island drops it too.
+            let closed = activities::resting_mode(&st);
+            assert_eq!(target(&page, &st), target(&closed, &st));
+        }
+        let mut st = state();
+        st.pomodoro.run = poni_core::pomodoro::RunState::Running { ends_at: st.now + 60.0 };
+        assert_eq!(target(&page, &st), Target::NOTHING, "the timer's ring stays closed");
     }
 
     #[test]

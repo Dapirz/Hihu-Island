@@ -2826,12 +2826,12 @@ impl SelfTest {
             let words = scene != Scene::CountdownMusic || line.starts_with("Ashar in ");
             checks.push(check("stacked-under", mode == want && top && words && body.h > 60.0, format!("{mode:?} (want {want:?}), under what runs {top}, {:.0}x{:.0} DIP, \"{line}\"", body.w, body.h)));
         }
-        if matches!(scene, Scene::Media | Scene::Timer) {
-            // The cover's shade with the song on the closed island (Classic,
-            // Smoke, Pill and Aurora), none without it.
+        if matches!(scene, Scene::Media | Scene::Timer | Scene::Page(PageKind::Media)) {
+            // The cover's shade with the song on the closed island or behind
+            // an open page (Classic, Smoke, Pill and Aurora), none without it.
             let themed = !matches!(self.theme, Theme::Glass | Theme::Diorama | Theme::EdgeLight);
             let k = app.selftest_tint();
-            let want = scene == Scene::Media && themed;
+            let want = scene != Scene::Timer && themed;
             checks.push(check("cover-tint", if want { k > 0.99 } else { k == 0.0 }, format!("{k:.2} of the cover's shade, want {}", if want { "all" } else { "none" })));
         }
         if scene == Scene::PrayerIqomah {
@@ -3513,7 +3513,9 @@ fn ring_checks(frame: &Frame, app: &App, scene: Scene, body: Rect, scale: f32, g
     // The source's name and, where the scene fixes it, how far round.
     let want: Option<(&str, Option<f32>)> = match scene {
         Scene::IdleClock | Scene::IdleEyes | Scene::IdleStatus | Scene::BluetoothHud => Some(("Nothing", Some(0.0))),
-        Scene::Page(_) => Some(("Nothing", Some(0.0))),
+        // An open page keeps the song's ring, if a song is on.
+        _ if scene.expanded() && app.st.media.as_ref().is_some_and(|m| m.is_playing()) => Some(("Song", None)),
+        _ if scene.expanded() => Some(("Nothing", Some(0.0))),
         Scene::Media | Scene::MediaTimer | Scene::MessageOverMusic | Scene::CountdownMusic | Scene::IqomahMusic => Some(("Song", None)),
         Scene::Timer | Scene::CapsTimer => Some(("Timer", Some(timer))),
         Scene::VolumeHud | Scene::VolumeMusic => Some(("Volume", Some(0.64))),

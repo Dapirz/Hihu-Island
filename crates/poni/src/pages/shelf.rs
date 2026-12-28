@@ -363,7 +363,7 @@ fn draw_items(
             } else {
                 Color::white(0.24)
             };
-            ui.c.fill_circle(c, 11.0, palette::ISLAND);
+            ui.c.fill_circle(c, 11.0, ui.c.ground_at(c.y));
             ui.c.fill_circle(c, 9.0, fill);
             ui.c.icon(Icon::Close, Rect::from_center(c, 10.0, 10.0), palette::TEXT);
             if cr.clicked {
@@ -550,9 +550,9 @@ fn intersect(a: Rect, b: Rect) -> Rect {
     Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
-/// Fade content into the black island at a row edge. The canvas has no
-/// gradients, so nested rectangles build a smooth ramp (nested rather than
-/// side by side so no anti-aliased seams show between bands).
+/// Fade content into the island's ground at a row edge. Nested rectangles
+/// build a smooth ramp (nested rather than side by side so no anti-aliased
+/// seams show between bands).
 fn fade_edge(ui: &mut Ui, r: Rect, from_left: bool) {
     const BANDS: usize = 10;
     let alpha = |j: usize| -> f32 {
@@ -568,7 +568,7 @@ fn fade_edge(ui: &mut Ui, r: Rect, from_left: bool) {
         let b = 1.0 - (1.0 - alpha(j)) / (1.0 - alpha(j + 1));
         let w = r.w * (j + 1) as f32 / BANDS as f32;
         let band = if from_left { Rect::new(r.x, r.y, w, r.h) } else { Rect::new(r.right() - w, r.y, w, r.h) };
-        ui.c.fill_rect(band, Color::black(b.clamp(0.0, 1.0)));
+        ui.c.fill_ground(band, b.clamp(0.0, 1.0));
     }
 }
 

@@ -479,9 +479,8 @@ fn draw_row(ui: &mut Ui, row: Rect, hit: Rect, view: Rect, id: u64, done: bool, 
     action
 }
 
-/// Darken `r` toward the island colour; `top` = strongest at the top edge.
+/// Darken `r` toward the island's ground; `top` = strongest at the top edge.
 /// Glass has no one island colour to fade into, so the list just ends there.
-/// Also the Downloads page's list.
 pub(crate) fn fade(ui: &mut Ui, r: Rect, top: bool) {
     if ui.c.look().material == poni_core::look::Material::Glass {
         return;
@@ -491,7 +490,7 @@ pub(crate) fn fade(ui: &mut Ui, r: Rect, top: bool) {
         // k = 0 is the strip at the edge.
         let a = 0.92 * (1.0 - (k as f32 + 0.5) / FADE_STEPS as f32).powf(1.4);
         let y = if top { r.y + k as f32 * step } else { r.bottom() - (k as f32 + 1.0) * step };
-        ui.c.fill_rect(Rect::new(r.x, y, r.w, step), palette::ISLAND.with_alpha(a));
+        ui.c.fill_ground(Rect::new(r.x, y, r.w, step), a);
     }
 }
 

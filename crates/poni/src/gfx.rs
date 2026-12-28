@@ -25,7 +25,7 @@
 
 use crate::icons::{self, Icon};
 use crate::glass::{GlassParams, GlassPass};
-use poni_core::geom::{Color, Point, Rect};
+use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::look::{self, Look};
 use poni_core::svgpath::Seg;
 use std::collections::HashMap;
@@ -770,6 +770,8 @@ pub struct Gfx {
     embedded_tried: bool,
     /// How content is painted (the theme).
     look: &'static Look,
+    /// The island's ground this frame ([`Gfx::set_ground`]).
+    ground: Ground,
     formats: HashMap<(u32, Weight, bool), IDWriteTextFormat>,
     /// Text layouts with the frame they were last used in.
     layouts: HashMap<LayoutKey, (IDWriteTextLayout, u64)>,
@@ -951,6 +953,7 @@ impl Gfx {
                 embedded: None,
                 embedded_tried: false,
                 look: &look::CLASSIC,
+                ground: Ground::Flat(palette::ISLAND),
                 formats: HashMap::new(),
                 layouts: HashMap::new(),
                 bitmaps: HashMap::new(),
@@ -1009,6 +1012,12 @@ impl Gfx {
             self.dpi = dpi;
             self.layers.clear();
         }
+    }
+
+    /// What the island is painted with on the frames from now on, for what
+    /// fades or cuts into it ([`Canvas::ground_at`], [`Canvas::fill_ground`]).
+    pub fn set_ground(&mut self, ground: Ground) {
+        self.ground = ground;
     }
 
     /// Paint with `look` from the next frame on. A new font throws away the
@@ -1766,6 +1775,15 @@ impl Gfx {
 
 // ---------------------------------------------------------------- Canvas
 
+/// What the island's body is painted with, for what fades into it.
+#[derive(Clone, Copy, Debug)]
+pub enum Ground {
+    /// One colour (black, or with the cover's shade in it).
+    Flat(Color),
+    /// Aurora's gradient down a body `h` tall whose top is at `top`.
+    Aurora { top: f32, h: f32, tint: (Color, f32) },
+}
+
 /// Drawing API used by pages and activities. Coordinates are DIPs.
 pub struct Canvas<'a> {
     g: &'a mut Gfx,
@@ -1934,6 +1952,17 @@ impl<'a> Canvas<'a> {
     /// brush is kept while its three stops stay the same, and only moved.
     pub fn fill_path_kept(&mut self, segs: &[Seg], y0: f32, y1: f32, stops: &[(f32, Color); 3]) {
         let Ok(geo) = self.g.path_geometry(segs, true) else { return };
+        let alpha = self.alpha;
+        let Some(brush) = self.kept_brush(y0, y1, stops) else { return };
+        unsafe {
+            brush.SetOpacity(alpha);
+            self.g.rt.FillGeometry(&geo, &brush, None);
+        }
+    }
+
+    /// The kept gradient brush for `stops` from `y0` to `y1`, made only when
+    /// the stops change.
+    fn kept_brush(&mut self, y0: f32, y1: f32, stops: &[(f32, Color); 3]) -> Option<ID2D1LinearGradientBrush> {
         let painted = stops.map(|(position, c)| (position, self.g.look.paint(c)));
         let mut key = [0u32; 12];
         for (k, (position, c)) in key.chunks_exact_mut(4).zip(painted) {
@@ -1948,15 +1977,40 @@ impl<'a> Canvas<'a> {
                     self.g.main.CreateLinearGradientBrush(&props, None, &coll)
                 })
             };
-            let Ok(brush) = made else { return };
+            let brush = made.ok()?;
             self.g.kept_gradient = Some((key, brush));
         }
-        let Some((_, brush)) = &self.g.kept_gradient else { return };
+        let (_, brush) = self.g.kept_gradient.as_ref()?;
         unsafe {
             brush.SetStartPoint(pt(0.0, y0));
             brush.SetEndPoint(pt(0.0, y1));
-            brush.SetOpacity(self.alpha);
-            self.g.rt.FillGeometry(&geo, brush, None);
+        }
+        Some(brush.clone())
+    }
+
+    /// The colour of the island's ground at height `y`, opaque: black (which
+    /// the look paints as its own ground) unless the cover's shade or
+    /// Aurora's gradient is in it.
+    pub fn ground_at(&self, y: f32) -> Color {
+        match self.g.ground {
+            Ground::Flat(c) => c,
+            Ground::Aurora { top, h, tint } => crate::aurora::color_at(h, y - top, tint),
+        }
+    }
+
+    /// Fill `r` with the island's ground, this opaque: a step of a fade into
+    /// it.
+    pub fn fill_ground(&mut self, r: Rect, opacity: f32) {
+        match self.g.ground {
+            Ground::Flat(c) => self.fill_rect(r, c.with_alpha(opacity)),
+            Ground::Aurora { top, h, tint } => {
+                let alpha = self.alpha * opacity;
+                let Some(brush) = self.kept_brush(top, top + h, &crate::aurora::stops(h, tint)) else { return };
+                unsafe {
+                    brush.SetOpacity(alpha);
+                    self.g.rt.FillRectangle(&rectf(r), &brush);
+                }
+            }
         }
     }
 

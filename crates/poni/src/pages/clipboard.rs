@@ -408,8 +408,8 @@ fn smooth_scroll(ui: &mut Ui, target: f32, max_scroll: f32) -> f32 {
     })
 }
 
-/// Black gradient over `r` (the island is pure black, so this reads as content
-/// fading out). Opaque-ish at the outer edge, transparent at the inner one.
+/// A gradient of the island's ground over `r`, so content reads as fading
+/// out. Opaque-ish at the outer edge, transparent at the inner one.
 fn fade_edge(ui: &mut Ui, r: Rect, outer_is_top: bool, strength: f32) {
     if strength <= 0.01 || r.h <= 0.0 {
         return;
@@ -425,7 +425,7 @@ fn fade_edge(ui: &mut Ui, r: Rect, outer_is_top: bool, strength: f32) {
         let a = 1.0 - (1.0 - target(k)) / (1.0 - below);
         let depth = r.h * (k + 1) as f32 / STEPS as f32;
         let band = if outer_is_top { Rect::new(r.x, r.y, r.w, depth) } else { Rect::new(r.x, r.bottom() - depth, r.w, depth) };
-        ui.c.fill_rect(band, Color::black(a));
+        ui.c.fill_ground(band, a);
     }
 }
 

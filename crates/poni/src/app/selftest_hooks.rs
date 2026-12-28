@@ -108,7 +108,12 @@ impl App {
     }
 
     pub fn selftest_settled(&self) -> bool {
-        self.island.settled() && self.target_mode() == self.mode && self.page_anim.is_none() && self.outgoing.is_none() && !self.glass_moving
+        // The cover's shade has eased all the way in or out, too.
+        let tinted = match crate::activities::cover_colour(&self.mode, &self.st) {
+            Some(c) => self.tint == (c, 1.0),
+            None => self.tint.1 == 0.0,
+        };
+        self.island.settled() && self.target_mode() == self.mode && self.page_anim.is_none() && self.outgoing.is_none() && !self.glass_moving && tinted
     }
 
     /// Self-test: the frame just drawn left the frame clock running, so
