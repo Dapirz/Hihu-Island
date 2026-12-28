@@ -12,8 +12,9 @@
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use windows::core::{s, w};
+use windows::core::{s, w, HSTRING, PWSTR};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_IS_PROTOCOL, ASSOCSTR_APPID};
 
 type Db = *mut c_void;
 type Stmt = *mut c_void;
@@ -175,45 +176,101 @@ fn percent_decode(s: &str) -> String {
 /// Where notification `id` takes you when clicked, as Windows would: the
 /// address in its toast's `launch` when the toast opens one
 /// (`activationType="protocol"`, as Windows Security's
-/// "windowsdefender://..." do), if it's one that's safe to hand the shell.
-pub fn launch_uri(id: u32) -> Option<String> {
+/// "windowsdefender://..." do), if it's one that's safe to hand the shell
+/// from `app_id`, the app that sent it ([`may_open`]). A refused one is
+/// logged by its scheme only: the rest may name the user's files.
+pub fn launch_uri(id: u32, app_id: &str) -> Option<String> {
     if id == 0 {
         return None;
     }
-    protocol_launch(&payload(id)?)
+    match protocol_launch(&payload(id)?, app_id, protocol_owner)? {
+        Ok(uri) => Some(uri),
+        Err(uri) => {
+            crate::pinfo!("notification's address refused (scheme {})", scheme_of(&uri).unwrap_or("none"));
+            None
+        }
+    }
 }
 
-/// A toast's own address to open (see [`launch_uri`]).
-pub fn protocol_launch(xml: &str) -> Option<String> {
+/// A toast's own address (see [`launch_uri`]): `Ok` to open it, `Err` when
+/// it's refused, None when the toast opens no address. `owner` says which
+/// app Windows has a scheme belong to.
+fn protocol_launch(xml: &str, app_id: &str, owner: impl FnOnce(&str) -> Option<String>) -> Option<Result<String, String>> {
     let i = xml.find("<toast")?;
     let tag = &xml[i..i + xml[i..].find('>')?];
     if attr(tag, "activationType")?.trim() != "protocol" {
         return None;
     }
-    attr(tag, "launch").map(|l| l.trim().to_string()).filter(|l| uri_ok(l))
+    let uri = attr(tag, "launch")?.trim().to_string();
+    Some(if may_open(&uri, app_id, owner) { Ok(uri) } else { Err(uri) })
 }
 
-/// Schemes a notification may open, and nothing else: a toast's address
-/// comes from whichever app sent it, so only these well-known ones go to
-/// the shell. Anything else opens the app instead.
+/// The app Windows opens `scheme`'s addresses with, by its AppUserModelID
+/// (None for a scheme no app has, or a handler without an id).
+fn protocol_owner(scheme: &str) -> Option<String> {
+    let scheme = HSTRING::from(scheme);
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    unsafe { AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_APPID, &scheme, None, PWSTR(buf.as_mut_ptr()), &mut len) }.ok().ok()?;
+    let end = buf.iter().position(|&c| c == 0)?;
+    Some(String::from_utf16_lossy(&buf[..end])).filter(|id| !id.is_empty())
+}
+
+/// Schemes any notification may open: a toast's address comes from
+/// whichever app sent it, so only these well-known ones go to the shell
+/// whoever that is. One more is allowed per sender: a scheme Windows says
+/// belongs to that very packaged app ([`same_package`]; Snipping Tool's
+/// "ms-screensketch:"). Anything else opens the app instead.
 /// - http, https, mailto: web pages and mail links in toasts.
 /// - ms-settings: Windows' Settings pages (updates, Bluetooth, ...).
-/// - windowsdefender: Windows Security's own toasts.
-/// - ms-windows-store: Microsoft Store update and download toasts.
+/// - windowsdefender: Windows Security.
+/// - ms-windows-store: the Store's pages (app updates).
+///
+/// Deliberately not open to every sender: file:, search-ms:, ms-msdt: and
+/// other handlers that can run or fetch things from an address.
 const ALLOWED: &[&str] = &["http", "https", "mailto", "ms-settings", "windowsdefender", "ms-windows-store"];
 
-/// An address with one of the [`ALLOWED`] schemes (any letter case), no
-/// spaces, quotes or control characters, and not too long.
-pub(crate) fn uri_ok(uri: &str) -> bool {
-    let Some((scheme, rest)) = uri.split_once(':') else { return false };
-    let scheme_ok = scheme.len() >= 2
+/// An address's scheme, if it is written like one (two characters at least,
+/// so not a drive letter).
+fn scheme_of(uri: &str) -> Option<&str> {
+    let (scheme, _) = uri.split_once(':')?;
+    let ok = scheme.len() >= 2
         && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
-    scheme_ok
-        && !rest.is_empty()
+    ok.then_some(scheme)
+}
+
+/// What every address must be, whoever sent it: a scheme with something
+/// after it, no spaces, quotes or control characters, and not too long.
+/// Its scheme, if so.
+fn shaped(uri: &str) -> Option<&str> {
+    let scheme = scheme_of(uri)?;
+    let fine = uri.len() > scheme.len() + 1
         && uri.len() <= 2048
-        && !uri.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '|' | '^' | '`'))
-        && ALLOWED.contains(&scheme.to_ascii_lowercase().as_str())
+        && !uri.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '|' | '^' | '`'));
+    fine.then_some(scheme)
+}
+
+/// Whether the two AppUserModelIDs are packaged apps ("Family!App") of one
+/// package. An id without '!' never matches: anyone can claim a desktop
+/// app's id, not a package family.
+fn same_package(a: &str, b: &str) -> bool {
+    match (a.split_once('!'), b.split_once('!')) {
+        (Some((a, _)), Some((b, _))) => !a.is_empty() && a.eq_ignore_ascii_case(b),
+        _ => false,
+    }
+}
+
+/// Whether a toast from `app_id` may open `uri`: [`shaped`], and either an
+/// [`ALLOWED`] scheme (any letter case) or the sender's own. One of its own
+/// may still not name a network path (two backslashes, written or
+/// percent-encoded).
+fn may_open(uri: &str, app_id: &str, owner: impl FnOnce(&str) -> Option<String>) -> bool {
+    let Some(scheme) = shaped(uri) else { return false };
+    if ALLOWED.contains(&scheme.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    !percent_decode(uri).contains(r"\\") && owner(scheme).is_some_and(|o| same_package(&o, app_id))
 }
 
 /// Notification `id`'s sender picture, decoded, if it has one on this PC.
@@ -247,26 +304,72 @@ mod tests {
         assert_eq!(percent_decode("C:/My%20Pictures/%"), "C:/My Pictures/%");
     }
 
+    /// What a toast from some desktop app opens, no scheme being its own.
+    fn opened(xml: &str) -> Option<String> {
+        protocol_launch(xml, "Some.App", |_| None)?.ok()
+    }
+
     #[test]
     fn a_toast_that_opens_an_address_opens_it() {
         // Windows Security's toast, as its database keeps it.
         let xml = r#"<toast duration="short" launch="windowsdefender://fullhistory" activationType="protocol"><visual/></toast>"#;
-        assert_eq!(protocol_launch(xml).as_deref(), Some("windowsdefender://fullhistory"));
+        assert_eq!(opened(xml).as_deref(), Some("windowsdefender://fullhistory"));
         let amp = r#"<toast launch="ms-settings:windowsupdate?a=1&amp;b=2" activationType="protocol"/>"#;
-        assert_eq!(protocol_launch(amp).as_deref(), Some("ms-settings:windowsupdate?a=1&b=2"));
+        assert_eq!(opened(amp).as_deref(), Some("ms-settings:windowsupdate?a=1&b=2"));
         // An app's own arguments: the app opens instead.
-        assert_eq!(protocol_launch(r#"<toast launch="action=reply&amp;id=4"><visual/></toast>"#), None);
-        assert_eq!(protocol_launch(r#"<toast><visual/></toast>"#), None);
+        assert_eq!(opened(r#"<toast launch="action=reply&amp;id=4"><visual/></toast>"#), None);
+        assert_eq!(opened(r#"<toast><visual/></toast>"#), None);
         let mixed = r#"<toast launch="HTTPS://example.com/a" activationType="protocol"/>"#;
-        assert_eq!(protocol_launch(mixed).as_deref(), Some("HTTPS://example.com/a"));
+        assert_eq!(opened(mixed).as_deref(), Some("HTTPS://example.com/a"));
         for ok in ["mailto:a@b.c", "ms-windows-store://downloadsandupdates"] {
             let xml = format!(r#"<toast launch="{ok}" activationType="protocol"/>"#);
-            assert_eq!(protocol_launch(&xml).as_deref(), Some(ok), "{ok}");
+            assert_eq!(opened(&xml).as_deref(), Some(ok), "{ok}");
         }
         for bad in ["zoommtg://join?x=1", "ms-photos:", "myapp:open", "file:///C:/x.exe", "search-ms:query=x", "ms-msdt:/id", "javascript:alert(1)", "https://a b", "C:\\x.exe", "x:", "a"] {
             let xml = format!(r#"<toast launch="{bad}" activationType="protocol"/>"#);
-            assert_eq!(protocol_launch(&xml), None, "{bad}");
+            assert_eq!(opened(&xml), None, "{bad}");
         }
+    }
+
+    const SNIP_ID: &str = "Microsoft.ScreenSketch_8wekyb3d8bbwe!App";
+    const SNIP_TOAST: &str = r#"<toast activationType="protocol" launch="ms-screensketch:edit?filePath=C%3A%5CUsers%5Cme%5CPictures%5CScreenshots%5CScreenshot%202026.png&amp;isTemporary=false&amp;saved=true&amp;source=Toast">"#;
+
+    #[test]
+    fn a_packaged_app_opens_its_own_scheme() {
+        let snip = |scheme: &str| (scheme == "ms-screensketch").then(|| SNIP_ID.to_string());
+        let want = "ms-screensketch:edit?filePath=C%3A%5CUsers%5Cme%5CPictures%5CScreenshots%5CScreenshot%202026.png&isTemporary=false&saved=true&source=Toast";
+        assert_eq!(protocol_launch(SNIP_TOAST, SNIP_ID, snip), Some(Ok(want.to_string())));
+        // Another app of the same package, any letter case.
+        assert!(may_open(want, "microsoft.screensketch_8WEKYB3D8BBWE!Other", snip));
+        // Another package's app, or a desktop app's id.
+        for other in ["Microsoft.Other_8wekyb3d8bbwe!App", "Microsoft.ScreenSketch_8wekyb3d8bbwe", "Brave", ""] {
+            assert!(!may_open(want, other, snip), "{other}");
+        }
+        // An owner without '!' is nobody's, even under the same name.
+        assert!(!may_open("brave:x", "Brave", |_| Some("Brave".to_string())));
+        assert!(!may_open("brave:x", "!App", |_| Some("!App".to_string())));
+        for bad in ["ms-msdt:/id", "file:///C:/x.exe", "search-ms:query=x"] {
+            assert!(!may_open(bad, SNIP_ID, |_| None), "{bad}");
+        }
+        // The shape is checked for an app's own scheme too.
+        assert!(!may_open("ms-screensketch:a b", SNIP_ID, snip));
+        assert!(!may_open("ms-screensketch:", SNIP_ID, snip));
+    }
+
+    #[test]
+    fn an_apps_own_scheme_may_not_name_a_network_path() {
+        let snip = |_: &str| Some(SNIP_ID.to_string());
+        for bad in [r"ms-screensketch:edit?filePath=\\server\x.png", "ms-screensketch:edit?filePath=%5C%5Cserver%5Cx.png", r"ms-screensketch:edit?filePath=%5c\server"] {
+            assert!(!may_open(bad, SNIP_ID, snip), "{bad}");
+        }
+        for ok in ["ms-screensketch:a%", "ms-screensketch:a%5", "ms-screensketch:a%zz%\u{e9}"] {
+            assert!(may_open(ok, SNIP_ID, snip), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_scheme_no_app_has_has_no_owner() {
+        assert_eq!(protocol_owner("hihu-nonsense-scheme-7f3a9c"), None);
     }
 
     #[test]
