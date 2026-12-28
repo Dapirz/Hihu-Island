@@ -11,7 +11,7 @@ use poni_core::snip::{beside, colour_text, drag_box, join_words, ocr_picture, sp
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, MutexGuard};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -495,6 +495,8 @@ fn overlay(x: i32, y: i32, w: i32, h: i32, shared: &Arc<Mutex<Shared>>, before: 
                 let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
+        // Or the shell takes it for a full-screen app and turns Do not disturb on.
+        let _ = SetPropW(hwnd, NON_RUDE, HANDLE(1 as _));
         let _ = ShowWindow(hwnd, SW_SHOW);
         crate::settings_host::take_keyboard(hwnd);
         let mut msg = MSG::default();
@@ -514,6 +516,9 @@ fn overlay(x: i32, y: i32, w: i32, h: i32, shared: &Arc<Mutex<Shared>>, before: 
         true
     }
 }
+
+/// The window property that keeps a window out of full-screen detection.
+const NON_RUDE: PCWSTR = w!("NonRudeHWND");
 
 /// Posted by the window to itself once it is finished with.
 const WM_APP_CLOSE: u32 = WM_APP + 40;
@@ -662,6 +667,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = RemovePropW(hwnd, NON_RUDE);
             PostQuitMessage(0);
             LRESULT(0)
         }

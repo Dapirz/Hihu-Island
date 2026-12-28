@@ -6,7 +6,9 @@
 //!   format listener, so a slow read (delayed rendering by a hung app, the
 //!   open retries below) never stalls the UI thread. A copied picture's bytes
 //!   are only copied there; a short-lived thread decodes, seals and writes
-//!   them (`poni-clip-pic`, one at a time).
+//!   them (`poni-clip-pic`, one at a time). The listener reads a moment after
+//!   the last update ([`READ_DELAY_MS`]), not on it, so it never gets in the
+//!   way of the app that is still copying.
 //! * [`read_text`] and [`set_text`] stay on the UI thread: pasting into a text
 //!   field and "copy" are user actions that need the result right away.
 //!
@@ -44,7 +46,8 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, Global
 use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    TranslateMessage, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WNDCLASSEXW,
+    TranslateMessage, HWND_MESSAGE, KillTimer, SetTimer, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_TIMER,
+    WNDCLASSEXW,
 };
 
 /// Largest clipboard text we read or write: 1 MiB of UTF-16 (512 Ki units).
@@ -55,6 +58,14 @@ const OPEN_RETRY_MS: [u64; 4] = [4, 8, 16, 24];
 
 /// Window class of the history listener's message-only window.
 const LISTENER_CLASS: PCWSTR = w!("Hihu.ClipListener");
+/// How long after the last update the clipboard is read (a one-shot timer).
+/// The copying app may still be busy with it (`OleSetClipboard` then
+/// `OleFlushClipboard`, delayed rendering): opening it at once made us wait in
+/// `GetClipboardData` for an owner that was waiting to open the clipboard, and
+/// its copy failed. Of two copies this close together only the last is kept.
+const READ_DELAY_MS: u32 = 120;
+/// The listener window's one timer.
+const READ_TIMER: usize = 1;
 /// How long `start` waits for the listener window (normally a millisecond).
 const START_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long `stop` waits for the listener thread before detaching it (it
@@ -66,8 +77,8 @@ const STOP_TIMEOUT: Duration = Duration::from_millis(500);
 /// Clipboard history capture on its own thread.
 ///
 /// The thread owns a message-only window that is registered with
-/// `AddClipboardFormatListener`. On `WM_CLIPBOARDUPDATE` it checks the
-/// clipboard sequence number, reads the text (honouring the "don't record
+/// `AddClipboardFormatListener`. [`READ_DELAY_MS`] after the last
+/// `WM_CLIPBOARDUPDATE` it checks the clipboard sequence number, reads the text (honouring the "don't record
 /// me" formats) and sends `AppEvent::ClipboardText`, or hands a picture to
 /// a worker that answers with `AppEvent::ClipboardPicture`. While disabled,
 /// updates are ignored without touching the clipboard. Dropping it stops the
@@ -260,6 +271,16 @@ fn create_listener_window() -> windows::core::Result<HWND> {
 unsafe extern "system" fn listener_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CLIPBOARDUPDATE => {
+            // Each update restarts the timer. Off, there is nothing to wait
+            // for: the update is only noted, at once. So is it without a timer.
+            let on = listener().is_some_and(|l| l.enabled.load(Ordering::Relaxed));
+            if !on || SetTimer(hwnd, READ_TIMER, READ_DELAY_MS, None) == 0 {
+                on_clipboard_update(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == READ_TIMER => {
+            let _ = KillTimer(hwnd, READ_TIMER);
             on_clipboard_update(hwnd);
             LRESULT(0)
         }
@@ -268,6 +289,7 @@ unsafe extern "system" fn listener_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, READ_TIMER);
             let _ = RemoveClipboardFormatListener(hwnd);
             PostQuitMessage(0);
             LRESULT(0)

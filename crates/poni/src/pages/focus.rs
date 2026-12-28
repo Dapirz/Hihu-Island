@@ -286,7 +286,7 @@ fn draw_ring(ui: &mut Ui, st: &AppState, body: Rect, progress: f32, color: Color
     let arc_color = if paused { ring_color.mul_alpha(0.55) } else { ring_color };
     ui.c.ring(rc, RING_R, RING_W, progress, RING_TRACK, arc_color);
 
-    // Over 99 minutes the countdown gets hours; step down so it fits the
+    // From an hour the countdown gets hours; step down so it fits the
     // ring. Every size keeps the digits' baseline about 2 DIP below the centre.
     let (size, digits_cy) = match text.len() {
         0..=5 => (ts::DISPLAY, rc.y - 10.0),
