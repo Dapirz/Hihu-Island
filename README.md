@@ -42,12 +42,12 @@ While it rests, the island is a clock, a pair of eyes or nothing at all. When so
 
 - **Pop-ups** for volume, brightness, battery, audio output, Bluetooth, Caps/Num/Scroll Lock, the keyboard's language, the microphone and the camera, even over full-screen apps. It can take over the volume keys and keep Windows' own bar away.
 - **Notifications** from every app, or the ones you pick, with the sender's picture, in place of Windows' own pop-ups. They follow Windows' Do not disturb, and the latest ones wait behind a bell. This needs [one more step](#notifications).
-- **Alarms.** A finished timer or a reminder rings until you stop it, for up to 2 minutes, so you hear it from the next room.
+- **Alarms.** A finished timer or a reminder rings until you stop it, for up to 2 minutes, so you hear it from the next room. **Ctrl+Alt+I** stops it too, even when a game has the mouse.
 - **Out of the way.** Clicks pass through around it. **Ctrl+Alt+I** locks it, or it locks by itself in full-screen apps and in the apps you choose.
 
 ### Music, line by line
 
-Any player that Windows' media controls know, including the browser. Synced lyrics come from [LRCLIB](https://lrclib.net), and the line being sung fills with the cover's colour as it goes. Lyrics in other scripts get a Latin reading underneath. LRCLIB times whole lines, so the fill inside a line is an estimate. Wrong lyrics? Ask for another copy, or shift the timing for each audio output.
+Any player that Windows' media controls know, including the browser. Synced lyrics come from [LRCLIB](https://lrclib.net), and the line being sung fills with the cover's colour as it goes. Lyrics in other scripts get a Latin reading underneath. LRCLIB times whole lines, so the fill inside a line is an estimate. A timer running meanwhile counts on a row under the lyrics. Wrong lyrics? Ask for another copy, or shift the timing for each audio output.
 
 ### Pages, one hover away
 
