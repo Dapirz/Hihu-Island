@@ -21,7 +21,7 @@ Repo ini fork pribadi dari `lucacadalora/oyenza-studio` (remote `upstream`). Tuj
 
 ## Yang tidak berlaku dari AGENTS.md
 
-- Rilis ala Oyenza (tag `ci`, website `site/`, `latest.json` bertanda tangan, Mac signing, creator links): tidak dipakai di fork ini. Hihu punya jalurnya sendiri: installer `installer\hihu.iss` dibuat dengan `tools\installer.ps1`, rilis GitHub `vX.Y.Z` di `Dapirz/Hihu-Island`, dan app hanya mengecek apakah ada versi baru (lihat Settings, data, backup). Versi di `Cargo.toml` (workspace, sekarang 1.0.0) dan crate sendiri di `Cargo.lock`.
+- Rilis ala Oyenza (tag `ci`, website `site/`, `latest.json` bertanda tangan, Mac signing, creator links): tidak dipakai di fork ini. Hihu punya jalurnya sendiri: installer `installer\hihu.iss` dibuat dengan `tools\installer.ps1`, rilis GitHub `vX.Y.Z` di `Dapirz/Hihu-Island`, dan app hanya mengecek apakah ada versi baru (lihat Settings, data, backup). Versi di `Cargo.toml` (workspace, sekarang 1.1.0) dan crate sendiri di `Cargo.lock`; `crates/poni/res/poni.rc` juga memuat versinya (dicek tes).
 - "Names that stay": tidak berlaku. Nama folder data, mutex, registry dan uninstall key harus diganti ke nama fork supaya tidak bentrok dengan Poni (Bos Digital) atau Oyenza Studio resmi. Keduanya memakai `%APPDATA%\Poni` dan `%LOCALAPPDATA%\Poni`, dan uninstaller Oyenza menghapus `%LOCALAPPDATA%\Poni` seluruhnya.
 - Aturan "Keep it light" tetap berlaku.
 

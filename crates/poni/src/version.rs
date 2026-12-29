@@ -33,4 +33,18 @@ mod tests {
         assert_eq!(url("0.2.3", "test", "c7d77c8"), "https://github.com/Dapirz/Hihu-Island/commit/c7d77c8");
         assert_eq!(url("0.2.3", "local", ""), "https://github.com/Dapirz/Hihu-Island/releases");
     }
+
+    #[test]
+    fn the_exe_file_says_the_same_version() {
+        let rc = include_str!("../res/poni.rc");
+        let numbers = format!("{},0", VERSION.replace('.', ","));
+        for line in [
+            format!("FILEVERSION {numbers}"),
+            format!("PRODUCTVERSION {numbers}"),
+            format!(r#"VALUE "FileVersion", "{VERSION}\0""#),
+            format!(r#"VALUE "ProductVersion", "{VERSION}\0""#),
+        ] {
+            assert!(rc.contains(&line), "res/poni.rc lacks {line}");
+        }
+    }
 }
