@@ -2,6 +2,7 @@
 //! window messages, service events and page commands.
 
 mod agenda;
+mod alarm;
 mod backup;
 mod clipboard;
 mod events;
@@ -105,6 +106,8 @@ const TIMER_REST: usize = 17;
 /// settings.json is written this long after a slider last moved.
 const TIMER_SAVE_SETTINGS: usize = 18;
 const SAVE_SETTINGS_AFTER_MS: u32 = 500;
+/// A ringing alarm falls silent: one-shot, only while one is heard.
+const TIMER_ALARM: usize = 19;
 const REST_AFTER_MS: u32 = 20_000;
 const REST_TRIM_MS: u32 = 1000;
 /// Another app's media while a song plays: one-shot, set when it comes and
@@ -179,6 +182,14 @@ pub fn main_entry() -> i32 {
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return 0;
     }
+    // The uninstaller's: give Windows back what a copy that was ended by force
+    // left hidden, and nothing else (no window, no settings).
+    if args.iter().any(|a| a == "--restore") {
+        crate::plog::init(paths::log_path());
+        restore_windows();
+        pinfo!("restore: Windows' pop-ups and bars are its own again");
+        return 0;
+    }
     crate::plog::init(paths::log_path());
     pinfo!("Hihu {} starting (args: {:?})", env!("CARGO_PKG_VERSION"), &args[1..]);
     let selftest = selftest_dir.is_some();
@@ -189,8 +200,7 @@ pub fn main_entry() -> i32 {
         // notification banners and its volume and brightness bar back here.
         // On another thread Hihu goes on, and so does what it took.
         if !selftest && std::thread::current().name() == Some("main") {
-            services::banners::Banners::load().set(&Default::default());
-            services::osd::restore();
+            restore_windows();
         }
     }));
 
@@ -213,6 +223,13 @@ pub fn main_entry() -> i32 {
     unsafe { OleUninitialize() };
     pinfo!("Hihu exiting with code {code}");
     code
+}
+
+/// Give Windows its notification banners and its volume and brightness bar
+/// back.
+fn restore_windows() {
+    services::banners::Banners::load().set(&Default::default());
+    services::osd::restore();
 }
 
 fn run(selftest_dir: Option<String>) -> Result<i32> {
@@ -535,6 +552,9 @@ pub struct App {
     tray: Option<Tray>,
     taskbar_created_msg: u32,
     selftest: Option<selftest::SelfTest>,
+    /// A self-test run. Unlike `selftest`, which is taken out while a step
+    /// runs, this holds then too: no alarm is heard and GitHub isn't asked.
+    testing: bool,
     exit_code: i32,
     /// Settings as last written to disk (to diff page-made changes).
     saved_settings: Settings,
@@ -651,6 +671,10 @@ pub struct App {
     screen_writable: bool,
     /// The event or task the reminder on show is for (its "10 min").
     reminded: u64,
+    /// The alarm being heard (`crate::alarm`).
+    alarm_heard: Option<u64>,
+    /// An alarm closed an island kept open: kept open again after it.
+    repin: bool,
 }
 
 /// The island window: position and size in screen pixels.
@@ -774,6 +798,7 @@ impl App {
             script_shown: false,
             tray: None,
             taskbar_created_msg,
+            testing: selftest.is_some(),
             selftest,
             exit_code: 0,
             applied_settings: saved_settings.clone(),
@@ -827,6 +852,8 @@ impl App {
             media_let: None,
             snoozed: Vec::new(),
             reminded: 0,
+            alarm_heard: None,
+            repin: false,
             screen_writable: true,
         })
     }
@@ -948,6 +975,7 @@ impl App {
     }
 
     fn shutdown(&mut self) -> i32 {
+        self.stop_alarm_sound();
         self.save_now();
         self.save_settings();
         self.flush_clipboard();

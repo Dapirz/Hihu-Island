@@ -425,6 +425,7 @@ impl App {
             AppEvent::Cities { file, got } => pages::prayer::cities_came(&mut self.st, file, got),
             AppEvent::Notify(ev) => self.on_notify(ev),
             AppEvent::AdzanEnded => self.adzan_ended(),
+            AppEvent::Update(answer) => self.on_update(answer),
         }
         if let Some(before) = media_before {
             self.after_media_change(before, now);
@@ -473,6 +474,9 @@ impl App {
             }
             return;
         }
+        // A ringing alarm's pill: it is dealt with, and falls silent.
+        let reminded = st.alarm_reminded().unwrap_or(self.reminded);
+        st.alarm_dismiss();
         match a {
             InlineAction::StartFocus => st.pomodoro.start(st.now),
             InlineAction::TaskDone(id) => {
@@ -490,10 +494,10 @@ impl App {
                     let t = st.local;
                     let now = poni_core::datetime::days_from_civil(t.year, t.month, t.day) * 1440 + i64::from(t.hour) * 60 + i64::from(t.minute);
                     let task = n.inline.and_then(|i| if let InlineAction::TaskDone(id) = i { Some(id) } else { None });
-                    self.snoozed.push((now + SNOOZE_MIN, n.title.clone(), n.subtitle.clone(), task, self.reminded));
+                    self.snoozed.push((now + SNOOZE_MIN, n.title.clone(), n.subtitle.clone(), task, reminded));
                 }
             }
-            InlineAction::ShowAmount | InlineAction::StopAdzan | InlineAction::Hide | InlineAction::Open => {}
+            InlineAction::ShowAmount | InlineAction::StopAdzan | InlineAction::StopAlarm | InlineAction::Hide | InlineAction::Open => {}
         }
         if matches!(a, InlineAction::Snooze | InlineAction::TaskDone(_)) {
             self.agenda_schedule();
@@ -505,6 +509,7 @@ impl App {
             n.until = until;
         }
         pinfo!("notice: inline action {a:?} done");
+        self.sync_alarm();
     }
 
     /// An edit started with Today's pencil ends unsaved: otherwise the next
@@ -617,12 +622,19 @@ impl App {
                 }
                 Command::SetPage(p) => self.set_page(p),
                 Command::SetPinned(b) => {
+                    self.repin = false;
                     self.st.pinned = b;
                     if !b {
                         self.maybe_schedule_collapse();
                     }
                 }
                 Command::Play(s) => services::sound::play(s),
+                Command::PreviewTone(tone) => {
+                    if !self.testing {
+                        services::sound::preview(tone);
+                    }
+                }
+                Command::CheckUpdate => self.check_update(true),
                 Command::OpenUrl(u) => shell::open(&u),
                 Command::OtherLyrics => {
                     let m = self.st.media.clone().filter(|m| m.track_key == self.st.lyrics.track_key);

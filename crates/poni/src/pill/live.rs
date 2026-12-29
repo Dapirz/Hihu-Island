@@ -12,7 +12,7 @@
 //! Nothing here moves by itself: the countdowns repaint on the app's
 //! existing one-shot wakes (the timer's second, the minute).
 
-use crate::activities::{draw_prayer_ok, prayer_countdown, stopwatch_shows, Activity, PRAYER_OK_ROOM};
+use crate::activities::{draw_prayer_ok, prayer_countdown, stopwatch_shows, time_slot, Activity, PRAYER_OK_ROOM};
 use crate::gfx::{TextStyle, Weight};
 use crate::icons::Icon;
 use crate::island::Geom;
@@ -42,7 +42,7 @@ const RING_D: f32 = 14.0;
 const RING_STROKE: f32 = 2.5;
 const RING_TRACK: Color = Color::white(0.22);
 const DIGITS_RIGHT: f32 = 14.0;
-/// Music with the timer: the music pill's width and art (spec 6.4), so a
+/// Music with the timer, the song not singing: the music pill's width and art (spec 6.4), so a
 /// timer starting during a song keeps the pill's size and only the right
 /// end changes; the ring sits just before its countdown.
 const MEDIA_TIMER_W: f32 = 120.0;
@@ -66,7 +66,8 @@ fn capsule(w: f32) -> Geom {
 
 pub fn geom(a: Activity, st: &AppState) -> Option<Geom> {
     let w = match a {
-        Activity::Media => return None,
+        // The song's island with a row under it: `activities` puts it together.
+        Activity::Media | Activity::LyricsTimer => return None,
         Activity::Timer if stopwatch_shows(st) && time(st).len() > 5 => WATCH_LONG_W,
         Activity::Timer if stopwatch_shows(st) => WATCH_W,
         Activity::Timer if long_countdown(st) => TIMER_LONG_W,
@@ -80,7 +81,7 @@ pub fn geom(a: Activity, st: &AppState) -> Option<Geom> {
 
 pub fn draw(ui: &mut Ui, st: &mut AppState, a: Activity, body: Rect) -> bool {
     match a {
-        Activity::Media => return false,
+        Activity::Media | Activity::LyricsTimer => return false,
         Activity::Timer => draw_timer(ui, st, body),
         Activity::MediaTimer => draw_media_timer(ui, st, body),
         Activity::Prayer => draw_prayer(ui, st, body),
@@ -229,6 +230,25 @@ fn draw_media_timer(ui: &mut Ui, st: &AppState, body: Rect) {
     }
 }
 
+/// The timer's row under a song that sings, the Pill way: its mark (the
+/// stopwatch's glyph) and the time, centred in `row` as one.
+pub(crate) fn draw_row(ui: &mut Ui, st: &AppState, row: Rect) {
+    let watch = stopwatch_shows(st);
+    let p = &st.pomodoro;
+    let paused = if watch { !st.stopwatch.is_running() } else { !p.is_running() };
+    let text = time(st);
+    let ts = digits(paused);
+    let tw = ui.c.measure(&time_slot(&text), &ts, 200.0).0.ceil();
+    let x0 = row.center().x - (RING_D + MARK_GAP + tw) / 2.0;
+    let c = Point::new(x0 + RING_D / 2.0, row.center().y);
+    if watch {
+        watch_mark(ui, c, paused);
+    } else {
+        timer_mark(ui, c, p.progress(st.now), phase_color(p.phase), paused);
+    }
+    ui.c.text(&text, Rect::new(x0 + RING_D + MARK_GAP, row.y, tw + 2.0, row.h), &ts);
+}
+
 // ------------------------------------------------------------------- prayer
 
 fn prayer_style(col: Color) -> TextStyle {
@@ -321,6 +341,7 @@ mod tests {
             assert_eq!((g.h, g.r), (32.0, 16.0), "{a:?}");
         }
         assert!(geom(Activity::Media, &st).is_none(), "the music pill is pill::media's");
+        assert!(geom(Activity::LyricsTimer, &st).is_none(), "the song's island and a row");
     }
 
     #[test]

@@ -40,4 +40,5 @@ pub mod store;
 pub mod svgpath;
 pub mod timeline;
 pub mod todo;
+pub mod update;
 pub mod urlenc;

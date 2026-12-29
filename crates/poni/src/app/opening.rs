@@ -21,6 +21,9 @@ impl App {
     pub(super) fn expand(&mut self) {
         if !self.expanded {
             self.expanded = true;
+            // A ringing alarm has been seen: it goes.
+            self.st.alarm_opened();
+            self.check_update(false);
             unsafe {
                 let _ = KillTimer(self.hwnd, TIMER_REST);
             }

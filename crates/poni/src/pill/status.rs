@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn the_bar_is_a_capsule_that_makes_room_for_the_battery() {
-        let mut st = AppState::new(Settings { theme: Theme::Pill, idle_style: IdleStyle::Status, ..Settings::default() }, Store::default());
+        let mut st = AppState::new(Settings { theme: Theme::Pill, idle_style: IdleStyle::Status, idle_battery: poni_core::settings::IdleBattery::On, ..Settings::default() }, Store::default());
         st.volume.known = true;
         st.power.has_battery = false;
         let bare = geom(&st).unwrap();

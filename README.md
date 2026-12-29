@@ -7,6 +7,8 @@
 <p align="center">A small island hangs from the top of the screen, shows what's playing and what's coming up, and opens into quick pages when you point at it.</p>
 
 <p align="center">
+  <a href="#download">Download</a>
+  &nbsp;·&nbsp;
   <a href="#features">Features</a>
   &nbsp;·&nbsp;
   <a href="#your-data-stays-on-your-computer">Privacy</a>
@@ -22,7 +24,13 @@
 
 Hihu Island is a personal fork of [Oyenza Studio](https://github.com/lucacadalora/oyenza-studio) by Jatevo Labs (MIT). It keeps only the features listed below, adds some of its own, and aims to stay as light as it can. It is not Oyenza Studio and is not made by its authors. It doesn't use Oyenza's name, logo or the Oyen character.
 
-There is no installer or ready-made download yet: you [build it yourself](#build).
+## Download
+
+**[Hihu-Setup.exe](https://github.com/Dapirz/oyen-aja/releases/latest/download/Hihu-Setup.exe)**, under 5 MB, for 64-bit Windows 10 (2004 or newer) and 11. It installs for your account only, without admin rights, and uninstalls from Windows' own list of apps.
+
+- **Windows may warn you** (SmartScreen, "Windows protected your PC"), because Hihu Island isn't signed with a paid certificate. If you downloaded it from this page and want to go on: More info → Run anyway. You can also [build it yourself](#build).
+- **To open the island**, push the pointer against the top edge of the screen. Coming near, the island shrinks to a thin line to stay out of the way (Settings → Island → Make way for the pointer).
+- **To update**, run the newer installer over the old copy; settings and data stay. Settings → About says when there is one.
 
 ## Features
 
@@ -34,6 +42,7 @@ While it rests, the island is a clock, a pair of eyes or nothing at all. When so
 
 - **Pop-ups** for volume, brightness, battery, audio output, Bluetooth, Caps/Num/Scroll Lock, the keyboard's language, the microphone and the camera, even over full-screen apps. It can take over the volume keys and keep Windows' own bar away.
 - **Notifications** from every app, or the ones you pick, with the sender's picture, in place of Windows' own pop-ups. They follow Windows' Do not disturb, and the latest ones wait behind a bell. This needs [one more step](#notifications).
+- **Alarms.** A finished timer or a reminder rings until you stop it, for up to 2 minutes, so you hear it from the next room.
 - **Out of the way.** Clicks pass through around it. **Ctrl+Alt+I** locks it, or it locks by itself in full-screen apps and in the apps you choose.
 
 ### Music, line by line
@@ -72,15 +81,17 @@ Settings can be searched, and a backup of your settings and data goes with you t
 
 ## Light by design
 
-It sits on screen all day, so nothing runs at rest unless you switched it on. `hihu.exe` is about 5.5 MB. On the maintainer's laptop it uses about 20 MB of memory at rest and 22–24 MB with music and moving lyrics; your graphics driver changes that number.
+It sits on screen all day, so nothing runs at rest unless you switched it on. `hihu.exe` is about 5.8 MB. On the maintainer's laptop it uses about 20 MB of memory at rest and 22–24 MB with music and moving lyrics; your graphics driver changes that number.
 
 ## Your data stays on your computer
 
-No account, no ads, no analytics. Lyrics lookups go to LRCLIB while a song plays. Everything else that goes online (add-on downloads, cities for prayer times) does so only after you switch it on. [PRIVACY.md](PRIVACY.md) lists every request.
+No account, no ads, no analytics. Lyrics lookups go to LRCLIB while a song plays, and once a day at most, as the island opens, it asks GitHub whether a newer version is out (Settings → About switches that off). Everything else that goes online (add-on downloads, cities for prayer times) does so only after you switch it on. [PRIVACY.md](PRIVACY.md) lists every request.
 
 Settings and data live in `%APPDATA%\Hihu\`, the cache and the log in `%LOCALAPPDATA%\Hihu\`.
 
 ## Notifications
+
+**Installed with Hihu-Setup.exe?** Start menu → "Hihu Island - set up Notifications" does all of this for you, with Developer Mode as the only step of your own.
 
 Windows lets only an app with a package identity read other apps' notifications. A copy you build has none, so `tools\identity.ps1` registers a small identity package for it (`installer\identity`): the exe stays where it is, its data stays in `%APPDATA%\Hihu`, and nothing is installed or copied. It needs Developer Mode (Settings → System → For developers), not a certificate or admin rights.
 
@@ -92,7 +103,7 @@ Rebuilding keeps the registration; `tools\identity.ps1 unregister` removes it.
 
 ## Build
 
-Windows 10 or 11, Rust stable with the MSVC toolchain:
+Windows 10 or 11, Rust stable with the MSVC toolchain (`tools\installer.ps1` then makes the installer, with [Inno Setup](https://jrsoftware.org/isinfo.php)):
 
 ```
 cargo build -p poni --release        # target\release\hihu.exe

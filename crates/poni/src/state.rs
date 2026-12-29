@@ -222,6 +222,15 @@ pub enum NoticeAction {
     OpenApp(String, u32),
 }
 
+/// What Settings > About says about the last check for a newer release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateNote {
+    Checking,
+    Latest,
+    Newer,
+    Unreachable,
+}
+
 /// A one-click action shown as a small pill inside a notice (doesn't expand).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InlineAction {
@@ -231,6 +240,8 @@ pub enum InlineAction {
     ShowAmount,
     /// Stop the adzan (Prayer times).
     StopAdzan,
+    /// Stop a ringing alarm (the timer's end, a reminder).
+    StopAlarm,
     /// Put the notice away now (a new version's: the menu and Settings
     /// keep offering it).
     Hide,
@@ -394,6 +405,9 @@ pub struct PageUiState {
     /// The Focus page's view while it's on show (None: not decided, it opens
     /// on `pages::focus::view`'s own).
     pub focus_view: Option<crate::pages::focus::View>,
+    /// A check for a newer release is on its way, and what the last one said.
+    pub update_busy: bool,
+    pub update_note: Option<UpdateNote>,
 }
 
 /// What the Screen time page shows.
@@ -543,6 +557,8 @@ pub struct AppState {
     pub power: PowerState,
     pub hud: Option<Hud>,
     pub notice: Option<Notice>,
+    /// Alarms ringing or waiting to be dealt with (`crate::alarm`).
+    pub alarm: crate::alarm::Alarms,
     /// Screen time: the days counted, the stretch under way (for the page's
     /// running total), and the apps' icons by key.
     pub screen: poni_core::screentime::Usage,
@@ -655,6 +671,7 @@ impl AppState {
             power: PowerState::default(),
             hud: None,
             notice: None,
+            alarm: Default::default(),
             clip: poni_core::cliphist::ClipHistory::new(clip_cap),
             clip_thumbs: std::collections::HashMap::new(),
             screen: poni_core::screentime::Usage::default(),
@@ -982,7 +999,8 @@ impl AppState {
     }
 
     pub fn chime(&mut self) {
-        if self.settings.sounds {
+        // Not over a ringing alarm: Windows plays one sound at a time.
+        if self.settings.sounds && !self.alarm.ringing() {
             self.cmds.push(Command::Play(Sound::Chime));
         }
     }
@@ -997,6 +1015,11 @@ impl AppState {
         if let Some(n) = self.notice.as_mut() {
             n.inline = Some(a);
         }
+    }
+
+    /// A release newer than this copy, as the last check found it.
+    pub fn newer_version(&self) -> Option<poni_core::update::Version> {
+        poni_core::update::newer(self.store.update_latest.as_deref(), crate::version::VERSION)
     }
 
     pub fn show_hud(&mut self, kind: HudKind, secs: f64) {

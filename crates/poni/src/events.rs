@@ -143,6 +143,8 @@ pub enum AppEvent {
     Notify(crate::services::notifications::NotifyEvent),
     /// The adzan finished playing, or couldn't play on.
     AdzanEnded,
+    /// GitHub's answer about a newer release.
+    Update(crate::services::update::Answer),
     /// Start with Windows is on (true) or off, read for the Settings page.
     Autostart(bool),
     /// The Glass theme's screen copy has new pixels (or stopped).
@@ -182,6 +184,7 @@ impl AppEvent {
             AppEvent::Autostart(..) => "AppEvent::Autostart",
             AppEvent::Foreground => "AppEvent::Foreground",
             AppEvent::AdzanEnded => "AppEvent::AdzanEnded",
+            AppEvent::Update(..) => "AppEvent::Update",
             AppEvent::Backdrop => "AppEvent::Backdrop",
             AppEvent::Camera { .. } => "AppEvent::Camera",
             AppEvent::InUse { .. } => "AppEvent::InUse",

@@ -113,7 +113,7 @@ impl App {
             }
             WM_HOTKEY if wp.0 == HOTKEY_LOCK as usize => {
                 self.st.now = clock::mono();
-                self.toggle_lock();
+                self.on_lock_hotkey();
                 Some(LRESULT(0))
             }
             WM_HOTKEY if wp.0 == HOTKEY_MIC as usize => {
@@ -133,6 +133,9 @@ impl App {
             }
             WM_QUERYENDSESSION => Some(LRESULT(1)),
             WM_ENDSESSION => {
+                if wp.0 != 0 {
+                    self.stop_alarm_sound();
+                }
                 self.save_now();
                 self.save_settings();
                 self.flush_clipboard();
@@ -212,6 +215,13 @@ impl App {
                     let _ = KillTimer(self.hwnd, TIMER_AGENDA);
                 }
                 self.agenda_remind();
+            }
+            TIMER_ALARM => {
+                unsafe {
+                    let _ = KillTimer(self.hwnd, TIMER_ALARM);
+                }
+                self.st.alarm.time_out();
+                pinfo!("alarm: silent after {} s; its notice stays", crate::alarm::RING_S);
             }
             TIMER_MEDIA_WAIT => {
                 unsafe {
@@ -332,7 +342,11 @@ impl App {
         use tray::MenuCmd::*;
         let before = self.st.settings.clone();
         match cmd {
-            TogglePinned => self.st.pinned = !self.st.pinned,
+            TogglePinned => {
+                // The person's own choice now.
+                self.repin = false;
+                self.st.pinned = !self.st.pinned;
+            }
             ToggleLock => self.toggle_lock(),
             ShowSettings => self.show_settings(&mut Vec::new()),
             ToggleAutostart => {

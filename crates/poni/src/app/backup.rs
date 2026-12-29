@@ -108,6 +108,9 @@ impl App {
                     }
                     return;
                 }
+                // What was ringing belongs to what is replaced.
+                self.stop_alarm_sound();
+                self.st.alarm_clear();
                 let before = self.st.settings.clone();
                 self.st.settings = b.settings;
                 poni_core::backup::keep_collecting(&mut self.st.settings, &before);
@@ -115,6 +118,8 @@ impl App {
                 self.settings_changed(&before);
                 self.save_settings();
                 self.save_now();
+                // Put off for 10 minutes: they were for the old data's tasks.
+                self.snoozed.clear();
                 self.agenda_schedule();
                 let from = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if !self.store_writable {

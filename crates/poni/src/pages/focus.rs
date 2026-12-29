@@ -21,6 +21,7 @@ use crate::ui::{wid, wid_n, PillStyle, Ui, PILL_GAP, PILL_REGULAR, PILL_SMALL};
 use poni_core::datetime::{fmt_clock, fmt_countdown, fmt_duration, LocalDateTime};
 use poni_core::geom::{lerp, palette, Color, Point, Rect};
 use poni_core::pomodoro::{Phase, PhaseEnded, RunState};
+use poni_core::settings::AlarmSound;
 use poni_core::stopwatch::{fmt_minutes, step_timer, timer_len};
 use std::cell::Cell;
 
@@ -663,8 +664,12 @@ fn sessions_text(n: u32) -> String {
 pub fn on_phase_ended(st: &mut AppState, e: PhaseEnded) {
     if e.ended == Phase::Timer {
         let subtitle = fmt_minutes(st.pomodoro.timer_min);
-        st.notify(Icon::Timer, phase_color(e.ended), "Timer done".to_string(), subtitle, 6.0, Some(NoticeAction::OpenPage(super::PageKind::Focus)));
-        st.chime();
+        if st.settings.timer_sound == AlarmSound::Alarm {
+            st.ring(Icon::Timer, phase_color(e.ended), "Timer done", subtitle, super::PageKind::Focus, InlineAction::StopAlarm, None, 0);
+        } else {
+            st.notify(Icon::Timer, phase_color(e.ended), "Timer done".to_string(), subtitle, 6.0, Some(NoticeAction::OpenPage(super::PageKind::Focus)));
+            st.chime();
+        }
         return;
     }
     let key = st.day_key();

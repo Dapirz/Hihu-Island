@@ -1,6 +1,7 @@
 //! Today's reminders, and catching up after sleep.
 
 use super::*;
+use poni_core::settings::AlarmSound;
 
 impl App {
     /// Now, in minutes from 1970-01-01 local time (the calendar's clock).
@@ -90,18 +91,28 @@ impl App {
                 titles = next;
             }
             let line = format!("{} reminders", due.len());
-            self.st.notify(Icon::Calendar, self.st.accent, titles, line, 12.0, Some(crate::state::NoticeAction::OpenPage(PageKind::Today)));
-            self.st.chime();
-        } else if let Some((title, line, task, id)) = due.into_iter().next() {
-            self.reminded = id;
-            pinfo!("agenda: a reminder");
-            self.st.notify(Icon::Calendar, self.st.accent, title, line, 12.0, Some(crate::state::NoticeAction::OpenPage(PageKind::Today)));
-            // Done checks the task; 10 min brings it back then.
-            if let Some(n) = self.st.notice.as_mut() {
-                n.inline = Some(task.map_or(InlineAction::Snooze, InlineAction::TaskDone));
-                n.also = task.map(|_| InlineAction::Snooze);
+            if self.st.settings.reminder_sound == AlarmSound::Alarm {
+                self.st.ring(Icon::Calendar, self.st.accent, titles, line, PageKind::Today, InlineAction::StopAlarm, None, 0);
+            } else {
+                self.st.notify(Icon::Calendar, self.st.accent, titles, line, 12.0, Some(crate::state::NoticeAction::OpenPage(PageKind::Today)));
+                self.st.chime();
             }
-            self.st.chime();
+        } else if let Some((title, line, task, id)) = due.into_iter().next() {
+            pinfo!("agenda: a reminder");
+            // Done checks the task; 10 min brings it back then. Ringing, an
+            // event has a Stop, and a task's Done stops it.
+            if self.st.settings.reminder_sound == AlarmSound::Alarm {
+                let first = task.map_or(InlineAction::StopAlarm, InlineAction::TaskDone);
+                self.st.ring(Icon::Calendar, self.st.accent, title, line, PageKind::Today, first, Some(InlineAction::Snooze), id);
+            } else {
+                self.reminded = id;
+                self.st.notify(Icon::Calendar, self.st.accent, title, line, 12.0, Some(crate::state::NoticeAction::OpenPage(PageKind::Today)));
+                if let Some(n) = self.st.notice.as_mut() {
+                    n.inline = Some(task.map_or(InlineAction::Snooze, InlineAction::TaskDone));
+                    n.also = task.map(|_| InlineAction::Snooze);
+                }
+                self.st.chime();
+            }
         }
         self.request_frame();
         self.agenda_schedule();

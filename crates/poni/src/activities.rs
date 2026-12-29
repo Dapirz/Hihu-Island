@@ -2,6 +2,11 @@
 //! timer, the minutes before a prayer, downloads), HUD
 //! pop-ups (volume, charging, Bluetooth) and notices.
 //!
+//! What comes up while something runs is a row under it, one at most: a
+//! ringing alarm, a notice or a notification's card, else a pop-up, else the
+//! countdown before a prayer (or Imsak, or an iqomah), else the timer under a
+//! song that sings ([`Activity::LyricsTimer`]).
+//!
 //! Collapsed pills are sized to their content: Windows has no camera
 //! cut-out to work around, so empty black would only cover the browser tabs.
 
@@ -20,7 +25,12 @@ use poni_core::settings::{IdleStyle, Theme};
 pub enum Activity {
     Media,
     Timer,
+    /// Music with a timer or the stopwatch, the song not singing: one small
+    /// pill, the cover and the time.
     MediaTimer,
+    /// The same while the song sings (`pill::lyric::sings`): the music keeps
+    /// its whole island and its lines, the timer a thin row under it.
+    LyricsTimer,
     /// Prayer times: the minutes before the next prayer.
     Prayer,
 }
@@ -89,7 +99,8 @@ pub(crate) const PRAYER_OK_ROOM: f32 = 12.0 + PRAYER_OK_W + PRAYER_OK_INSET;
 pub fn content_key(m: &Mode) -> u32 {
     match m {
         Mode::Idle => 1,
-        Mode::Activity(Activity::Media) => 2,
+        // A timer's row comes and goes under the song: the words stay put.
+        Mode::Activity(Activity::Media | Activity::LyricsTimer) => 2,
         Mode::Activity(Activity::Timer) => 3,
         Mode::Activity(Activity::MediaTimer) => 4,
         Mode::Activity(Activity::Prayer) => 5,
@@ -184,6 +195,8 @@ fn other_activity(st: &AppState) -> Option<Activity> {
         && st.media.as_ref().is_some_and(|m| !m.is_blip() && (m.is_playing() || paused_keeps(st) || media_grace_end(st).is_some_and(|end| st.now < end)));
     let timer = st.pomodoro.is_active() || st.stopwatch.is_active();
     match (media, timer) {
+        // For the whole song, its intro, breaks and pauses too, as `sings` is.
+        (true, true) if crate::pill::lyric::sings(st) => Some(Activity::LyricsTimer),
         (true, true) => Some(Activity::MediaTimer),
         (true, false) => Some(Activity::Media),
         (false, true) => Some(Activity::Timer),
@@ -191,11 +204,19 @@ fn other_activity(st: &AppState) -> Option<Activity> {
     }
 }
 
+/// What stays above a pop-up's, a card's or a countdown's row: what else
+/// runs, but a song that sings keeps the top to itself (the timer's row gives
+/// way to the other one, and is back after it).
+fn above_a_row(st: &AppState) -> Option<Activity> {
+    other_activity(st).map(|a| if a == Activity::LyricsTimer { Activity::Media } else { a })
+}
+
 pub fn collapsed_mode(st: &AppState) -> Mode {
     // A notice that stays (a new version's) waits under a volume or
     // brightness change, and shows again after. So does the adzan's, which
     // lasts as long as the recording: the pop-ups weren't seen all that time.
-    let waits = st.notice.as_ref().is_some_and(|n| n.stays() || n.inline == Some(InlineAction::StopAdzan)) && st.hud.is_some();
+    // A ringing alarm's doesn't wait: its Stop is always there to press.
+    let waits = st.notice.as_ref().is_some_and(|n| (n.stays() && !st.alarm.ringing()) || n.inline == Some(InlineAction::StopAdzan)) && st.hud.is_some();
     if st.notice.is_some() && !waits {
         Mode::Notice
     } else if let Some(h) = &st.hud {
@@ -217,7 +238,7 @@ pub fn resting_mode(st: &AppState) -> Mode {
 
 /// A new song's title is showing for its few seconds (`st.ui.peek_until`).
 fn new_song_peek(st: &AppState) -> bool {
-    st.now < st.ui.peek_until && matches!(current_activity(st), Some(Activity::Media | Activity::MediaTimer))
+    st.now < st.ui.peek_until && matches!(current_activity(st), Some(Activity::Media | Activity::MediaTimer | Activity::LyricsTimer))
 }
 
 /// What sits beside the idle clock: a bolt while charging, the percentage
@@ -261,14 +282,15 @@ thread_local! {
 /// row under it, as another app's notification card does. What runs and
 /// how big it is on its own; None when nothing runs (the pop-up is the
 /// island) or for a notification's card, which stacks its own way. A
-/// prayer countdown gives its row to the pop-up and comes back after.
+/// prayer countdown gives its row to the pop-up and comes back after, and so
+/// does the timer's under a song that sings.
 pub fn popup_top(m: &Mode, st: &AppState) -> Option<(Mode, Geom)> {
     match m {
         Mode::Hud(_) => {}
         Mode::Notice if !notice_card(st) => {}
         _ => return None,
     }
-    let top = Mode::Activity(other_activity(st)?);
+    let top = Mode::Activity(above_a_row(st)?);
     Some((top, base_geom(&top, st)))
 }
 
@@ -337,7 +359,8 @@ fn row_paint(theme: Theme, ground: Color) -> (Color, bool) {
     }
 }
 
-/// The row under what runs (a pop-up, a countdown, a notification's card).
+/// The row under what runs (a pop-up, a countdown, a notification's card,
+/// the timer under a song).
 fn fill_row(ui: &mut Ui, theme: Theme, r: Rect, radius: f32) {
     ROW.set(Some(r));
     let (fill, rim) = row_paint(theme, ui.c.ground_at(r.bottom()));
@@ -528,10 +551,12 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
             Geom::new(if long { 112.0 } else { 96.0 }, 32.0, 15.0)
         }
         Mode::Activity(Activity::MediaTimer) => Geom::new(132.0, 32.0, 15.0),
+        // The song's own island, as wide as its line, and the row under it.
+        Mode::Activity(Activity::LyricsTimer) => with_row(base_geom(&Mode::Activity(Activity::Media), st)),
         // Under what else runs, as a row like a notification's card;
         // alone, a pill of its own.
         Mode::Activity(Activity::Prayer) => match prayer_top(st) {
-            Some((_, g)) => Geom::new(g.w.max(prayer_w(st) + 2.0 * CARD_INSET), g.h + PRAYER_ROW_H + CARD_INSET, 24.0),
+            Some((_, g)) => with_row(Geom::new(g.w.max(prayer_w(st) + 2.0 * CARD_INSET), g.h, g.r)),
             None => Geom::new(prayer_w(st), 32.0, 15.0),
         },
         Mode::Hud(HudTag::Volume) => Geom::new(316.0, 40.0, 19.0),
@@ -542,7 +567,9 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
         Mode::Hud(HudTag::Brightness) => Geom::new(316.0, 40.0, 19.0),
         Mode::Hud(HudTag::Snip) => Geom::new(380.0, 40.0, 19.0),
         Mode::Notice if notice_card(st) => card_geom(st),
-        Mode::Notice => Geom::new(372.0, 52.0, 24.0),
+        // A second pill ("10 min" beside Stop or Done) takes its own room, so
+        // the words keep theirs, as in the Pill theme.
+        Mode::Notice => Geom::new(if st.notice.as_ref().is_some_and(|n| n.also.is_some()) { 460.0 } else { 372.0 }, 52.0, 24.0),
         Mode::Expanded(p) => {
             let h = pages::HEADER_H + pages::content_height(*p, st) + pages::PAD;
             Geom::new(st.settings.expanded_width, h.round(), 30.0)
@@ -556,6 +583,16 @@ fn base_geom(m: &Mode, st: &AppState) -> Geom {
     }
 }
 
+/// An island `top` with a countdown's or the timer's row under it.
+fn with_row(top: Geom) -> Geom {
+    Geom::new(top.w, top.h + PRAYER_ROW_H + CARD_INSET, 24.0)
+}
+
+/// Where that row is, under a top `top_h` tall.
+fn row_under(body: Rect, top_h: f32) -> Rect {
+    Rect::new(body.x + CARD_INSET, body.y + top_h, body.w - 2.0 * CARD_INSET, PRAYER_ROW_H)
+}
+
 /// The countdown pill's width: the longest words ("Maghrib in 10:00",
 /// "Berbuka in …", "Iqomah in …") don't fit the usual one and were cut.
 fn prayer_w(st: &AppState) -> f32 {
@@ -564,10 +601,12 @@ fn prayer_w(st: &AppState) -> f32 {
 }
 
 /// What's on top of the closed island in `m`: the activity alone, or the one
-/// a pop-up, a notification's card or a prayer countdown's row is under.
+/// a pop-up, a notification's card, a prayer countdown's or the timer's row
+/// is under.
 pub fn top_activity(m: &Mode, st: &AppState) -> Option<Activity> {
     let top = match m {
         Mode::Activity(Activity::Prayer) => prayer_top(st).map_or(*m, |(t, _)| t),
+        Mode::Activity(Activity::LyricsTimer) => Mode::Activity(Activity::Media),
         Mode::Notice if notice_card(st) => card_top(st)?.0,
         Mode::Notice | Mode::Hud(_) => popup_top(m, st)?.0,
         _ => *m,
@@ -579,7 +618,7 @@ pub fn top_activity(m: &Mode, st: &AppState) -> Option<Activity> {
 }
 
 /// The song shows on the closed island in `m`: alone, or above a pop-up,
-/// a notification's card or a prayer countdown's row.
+/// a notification's card, a prayer countdown's row or the timer's.
 pub fn song_shows(m: &Mode, st: &AppState) -> bool {
     matches!(top_activity(m, st), Some(Activity::Media | Activity::MediaTimer))
 }
@@ -626,11 +665,15 @@ pub fn is_live(m: &Mode, st: &AppState) -> bool {
     if *m == Mode::Activity(Activity::Prayer) {
         return prayer_top(st).is_some_and(|(top, _)| is_live(&top, st));
     }
+    // And the song above the timer's row (the row steps on the second).
+    if *m == Mode::Activity(Activity::LyricsTimer) {
+        return is_live(&Mode::Activity(Activity::Media), st);
+    }
     let Some(media) = st.media.as_ref() else { return false };
     match m {
         // On battery saver the bars stand still, so no frames are spent on them.
-        // Music with the timer has no bars: its seconds and ring step on the
-        // timer's one-shot wakes.
+        // The small music-and-timer pill has no bars: its seconds and ring
+        // step on the timer's one-shot wakes.
         Mode::Activity(Activity::Media) => media.is_playing() && !st.power.saver,
         _ => false,
     }
@@ -661,13 +704,13 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
         consider(t);
     }
     // The stopwatch's next second (a countdown's comes from the app).
-    if matches!(m, Mode::Activity(Activity::Timer | Activity::MediaTimer)) && stopwatch_shows(st) {
+    if matches!(m, Mode::Activity(Activity::Timer | Activity::MediaTimer | Activity::LyricsTimer)) && stopwatch_shows(st) {
         if let Some(s) = st.stopwatch.next_second_boundary(now) {
             consider(now + s + 0.005);
         }
     }
     // A new song's peek ends (stepped aside, the island goes back then). No
-    // frames run for music with the timer, so it wakes for that too.
+    // frames run for the small music-and-timer pill, so it wakes for that too.
     if *m == Mode::Activity(Activity::MediaTimer) {
         consider(st.ui.peek_until);
     }
@@ -681,6 +724,12 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
     }
     if let Some(t) = crate::pill::next_wake(m, st) {
         consider(t);
+    }
+    // The song above the timer's row changes on its own as alone.
+    if *m == Mode::Activity(Activity::LyricsTimer) {
+        if let Some(t) = next_wake(&Mode::Activity(Activity::Media), st) {
+            consider(t);
+        }
     }
     // The prayer countdown's seconds: the next one; and what changes on
     // its own above its row.
@@ -776,6 +825,7 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
     let own = Rect::new(body.x, body.y, body.w - room(), body.h);
     let stacked = match m {
         Mode::Activity(Activity::Prayer) => prayer_top(st).is_some(),
+        Mode::Activity(Activity::LyricsTimer) => true,
         _ => false,
     };
     if !stacked && crate::pill::draw(ui, st, m, own) {
@@ -784,6 +834,7 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
     match m {
         Mode::Idle => draw_idle(ui, st, own),
         Mode::Activity(Activity::Prayer) if stacked => draw_prayer_stacked(ui, st, body),
+        Mode::Activity(Activity::LyricsTimer) => draw_timer_stacked(ui, st, body),
         Mode::Activity(a) => draw_activity(ui, st, *a, own),
         Mode::Hud(_) => draw_hud(ui, st, own),
         Mode::Notice if notice_card(st) => draw_notice(ui, st, body),
@@ -1054,7 +1105,7 @@ fn draw_peek(ui: &mut Ui, st: &AppState, x0: f32, x1: f32, body: Rect, alpha: f3
 /// Music, collapsed: the album art on the left, the equalizer on the right, and between them the line being sung while the song
 /// has synced lyrics, as in the Pill theme (`pill::media::middle`: the line,
 /// with its reading in Latin letters under it when it has one, or the title
-/// in the intro, the breaks and a new track's peek), else a new track's
+/// in the intro and a new track's peek, three dots in a break), else a new track's
 /// title for a moment. In the menu bar's line of a MacBook with a
 /// notch the camera takes the middle, so there it draws no words (`words`
 /// false): a sung line hangs below the notch instead (`mac/notch.rs`).
@@ -1094,18 +1145,9 @@ fn draw_activity(ui: &mut Ui, st: &mut AppState, a: Activity, body: Rect) {
         Activity::Timer => {
             // Ring (with the phase glyph) on the left, digits right after it.
             let p = &st.pomodoro;
-            let col = phase_color(p.phase);
-            let paused = !p.is_running();
-            let c = Point::new(body.x + 12.0 + 9.0, cy);
-            ui.c.ring(c, 9.0, 2.4, p.progress(st.now), RING_TRACK, col);
-            let glyph = Rect::from_center(c, 9.0, 9.0);
-            if paused {
-                ui.c.icon(Icon::Pause, glyph, palette::TEXT_DIM);
-            } else if p.phase.is_break() {
-                ui.c.icon(Icon::Coffee, glyph, col);
-            }
+            timer_ring(ui, st, Point::new(body.x + 12.0 + 9.0, cy));
             let text = fmt_countdown(p.remaining(st.now));
-            ui.c.text(&text, Rect::new(body.x + 40.0, body.y, 64.0, body.h), &countdown_style(col, paused));
+            ui.c.text(&text, Rect::new(body.x + 40.0, body.y, 64.0, body.h), &countdown_style(phase_color(p.phase), !p.is_running()));
         }
         Activity::Prayer => {
             // The moon, the minutes and OK only, even about the middle: the
@@ -1140,7 +1182,75 @@ fn draw_activity(ui: &mut Ui, st: &mut AppState, a: Activity, body: Rect) {
                 ui.c.ring(c, 7.0, 2.2, p.progress(st.now), RING_TRACK, col);
             }
         }
+        // Two parts, over the whole island (`draw_timer_stacked`).
+        Activity::LyricsTimer => {}
     }
+}
+
+/// The focus timer's (or free timer's) ring, 18 across, centred on `c`, with
+/// the pause bars or the break's cup in it.
+fn timer_ring(ui: &mut Ui, st: &AppState, c: Point) {
+    let p = &st.pomodoro;
+    let col = phase_color(p.phase);
+    ui.c.ring(c, 9.0, 2.4, p.progress(st.now), RING_TRACK, col);
+    let glyph = Rect::from_center(c, 9.0, 9.0);
+    if !p.is_running() {
+        ui.c.icon(Icon::Pause, glyph, palette::TEXT_DIM);
+    } else if p.phase.is_break() {
+        ui.c.icon(Icon::Coffee, glyph, col);
+    }
+}
+
+/// The song that sings, whole, then the timer's row under it on a card like
+/// the countdown's. Nothing on the row takes the pointer: the island opens
+/// from it as from the song.
+fn draw_timer_stacked(ui: &mut Ui, st: &mut AppState, body: Rect) {
+    let song = Mode::Activity(Activity::Media);
+    let g = base_geom(&song, st);
+    draw_mode(ui, st, &song, stacked_top(st, body, g.h));
+    // Fading out after the timer ended: no row of zeroes.
+    if !st.pomodoro.is_active() && !st.stopwatch.is_active() {
+        return;
+    }
+    let row = row_under(body, g.h);
+    fill_row(ui, st.settings.theme, row, row.h / 2.0);
+    if crate::pill::on(st.settings.theme) {
+        crate::pill::live::draw_row(ui, st, row);
+    } else {
+        draw_timer_row(ui, st, row);
+    }
+}
+
+/// Between the row's ring (or glyph) and its time.
+const ROW_GAP: f32 = 8.0;
+
+/// `time` with every digit a 0: what its slot is measured from, so nothing
+/// moves with the seconds.
+pub(crate) fn time_slot(time: &str) -> String {
+    time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect()
+}
+
+/// The timer's ring and the time left, or the stopwatch's glyph and the time
+/// gone, centred in `row` as one.
+fn draw_timer_row(ui: &mut Ui, st: &AppState, row: Rect) {
+    const MARK: f32 = 18.0;
+    let watch = stopwatch_shows(st);
+    let p = &st.pomodoro;
+    let paused = if watch { !st.stopwatch.is_running() } else { !p.is_running() };
+    let col = if watch { palette::BLUE } else { phase_color(p.phase) };
+    let text = if watch { fmt_duration(st.stopwatch.elapsed(st.now)) } else { fmt_countdown(p.remaining(st.now)) };
+    // The words' own colour: blue is hard to read on a tinted island. The
+    // ring and the glyph keep theirs.
+    let ts = countdown_style(palette::TEXT, paused);
+    let tw = ui.c.measure(&time_slot(&text), &ts, 200.0).0.ceil();
+    let x0 = row.center().x - (MARK + ROW_GAP + tw) / 2.0;
+    let c = Point::new(x0 + MARK / 2.0, row.center().y);
+    if watch {
+        ui.c.icon(if paused { Icon::Pause } else { Icon::Timer }, Rect::from_center(c, MARK, MARK), if paused { palette::TEXT_DIM } else { col });
+    } else {
+        timer_ring(ui, st, c);
+    }
+    ui.c.text(&text, Rect::new(x0 + MARK + ROW_GAP, row.y, tw + 2.0, row.h), &ts);
 }
 
 /// The countdown's OK in the right end of its pill `body` (the app acts on
@@ -1339,7 +1449,7 @@ fn inline_done(st: &AppState, a: InlineAction) -> bool {
         // Hide and Open take the notice away at once.
         InlineAction::Hide | InlineAction::Open => false,
         // Done once clicked, as Start: the notice's icon turns into a check.
-        InlineAction::TaskDone(_) | InlineAction::Snooze => st.notice.as_ref().is_some_and(|n| n.icon == Icon::Check),
+        InlineAction::TaskDone(_) | InlineAction::Snooze | InlineAction::StopAlarm => st.notice.as_ref().is_some_and(|n| n.icon == Icon::Check),
     }
 }
 
@@ -1376,8 +1486,9 @@ const CARD_LOGO: f32 = 40.0;
 fn card_top(st: &AppState) -> Option<(Mode, Geom)> {
     // A prayer countdown gives its row to the card for as long as it shows,
     // and comes back after it.
+    // The timer's row under a song that sings gives way the same way.
     let rest = match resting_mode(st) {
-        Mode::Activity(Activity::Prayer) => other_activity(st).map_or(Mode::Idle, Mode::Activity),
+        Mode::Activity(Activity::Prayer | Activity::LyricsTimer) => above_a_row(st).map_or(Mode::Idle, Mode::Activity),
         r => r,
     };
     let empty = rest == Mode::Idle && matches!(crate::idle_row::style(st), IdleStyle::Hidden | IdleStyle::Minimal);
@@ -1389,10 +1500,11 @@ const PRAYER_ROW_H: f32 = 32.0;
 
 /// What runs above a prayer countdown's row (music, the timer, a meeting
 /// being recorded), and how big it is on its own; None when nothing else
-/// runs (the countdown is a pill of its own). The same in every theme: the
-/// Pill and Diorama ones draw the top and the row their own way.
+/// runs (the countdown is a pill of its own). A song that sings is there
+/// alone, without the timer. The same in every theme: the Pill and Diorama
+/// ones draw the top and the row their own way.
 fn prayer_top(st: &AppState) -> Option<(Mode, Geom)> {
-    let top = Mode::Activity(other_activity(st)?);
+    let top = Mode::Activity(above_a_row(st)?);
     Some((top, base_geom(&top, st)))
 }
 
@@ -1406,7 +1518,7 @@ pub fn prayer_stacked(st: &AppState) -> bool {
 fn draw_prayer_stacked(ui: &mut Ui, st: &mut AppState, body: Rect) {
     let Some((top, g)) = prayer_top(st) else { return };
     draw_mode(ui, st, &top, stacked_top(st, body, g.h));
-    let row = Rect::new(body.x + CARD_INSET, body.y + g.h, body.w - 2.0 * CARD_INSET, PRAYER_ROW_H);
+    let row = row_under(body, g.h);
     fill_row(ui, st.settings.theme, row, row.h / 2.0);
     // The Pill and Diorama themes: their own prayer pill as the row.
     if !(crate::pill::on(st.settings.theme) && crate::pill::live::draw(ui, st, Activity::Prayer, row)) {
@@ -1565,7 +1677,7 @@ pub(crate) fn inline_look(st: &AppState, n: &Notice, a: InlineAction) -> (&'stat
         // Orange for focus; a break starts in its own green.
         InlineAction::StartFocus => ("Start", Some(Icon::Play), phase_color(st.pomodoro.phase)),
         InlineAction::ShowAmount => ("Show", Some(Icon::Eye), n.color),
-        InlineAction::StopAdzan => ("Stop", Some(Icon::Stop), n.color),
+        InlineAction::StopAdzan | InlineAction::StopAlarm => ("Stop", Some(Icon::Stop), n.color),
         // Another app's notification: open that app.
         InlineAction::Open => ("Open", Some(Icon::Open), n.color),
         InlineAction::Hide => ("Hide", None, palette::TEXT_DIM),
@@ -1749,7 +1861,7 @@ mod tests {
     fn karaoke_asks_for_no_frames_or_wakes_of_its_own() {
         use poni_core::settings::Theme;
         let lrc = "[00:10.00]Paper lanterns on the line\n[00:30.00]Count the windows one by one\n";
-        let modes = [Mode::Activity(Activity::Media), Mode::Activity(Activity::MediaTimer), Mode::Idle];
+        let modes = [Mode::Activity(Activity::Media), Mode::Activity(Activity::MediaTimer), Mode::Activity(Activity::LyricsTimer), Mode::Idle];
         // Playing, paused and on battery saver, in the themes with their own music island.
         for theme in [Theme::Classic, Theme::Pill, Theme::Diorama, Theme::EdgeLight] {
             for (playing_now, saver) in [(true, false), (false, false), (true, true)] {
@@ -1784,6 +1896,178 @@ mod tests {
         assert!(!is_live(&m, &st), "nothing moves on it but the seconds");
         st.ui.peek_until = st.now + 3.0;
         assert_eq!(next_wake(&m, &st), Some(st.now + 3.0));
+    }
+
+    const LINES: &str = "[00:10.00]Paper lanterns on the line\n[00:14.00]Count the windows\n[00:18.00]\n[00:40.00]One by one\n";
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Song {
+        Sings,
+        NoLyrics,
+        Off,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Clock {
+        Free,
+        Focus,
+        Watch,
+        Paused,
+        Off,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Comes {
+        Nothing,
+        Prayer,
+        Iqomah,
+        PopUp,
+        Card,
+        Alarm,
+    }
+
+    /// The closed island's top and the row under it, as they are drawn.
+    fn stack(st: &AppState) -> (Option<Activity>, &'static str) {
+        let m = collapsed_mode(st);
+        let row = match m {
+            Mode::Notice if notice_card(st) => "card",
+            Mode::Notice if popup_top(&m, st).is_some() => "alarm",
+            Mode::Hud(_) if popup_top(&m, st).is_some() => "pop-up",
+            Mode::Activity(Activity::Prayer) if prayer_stacked(st) => "prayer",
+            Mode::Activity(Activity::LyricsTimer) => "timer",
+            _ => "",
+        };
+        (top_activity(&m, st), row)
+    }
+
+    fn arrange(song: Song, clock: Clock, comes: Comes) -> AppState {
+        let mut st = match comes {
+            // Eight minutes before Ashar, or a minute after it.
+            Comes::Prayer => before_ashar(8 * 60).0,
+            Comes::Iqomah => before_ashar(-60).0,
+            _ => playing(None),
+        };
+        let lyrics = playing(Some(LINES)).lyrics;
+        match song {
+            Song::Sings => st.lyrics = lyrics,
+            Song::NoLyrics => st.lyrics = LyricsState::default(),
+            Song::Off => st.media = None,
+        }
+        match clock {
+            Clock::Free => st.pomodoro.start_timer(st.now, 5),
+            Clock::Focus => st.pomodoro.start(st.now),
+            Clock::Watch => st.stopwatch.start(st.now, st.local),
+            Clock::Paused => {
+                st.pomodoro.start(st.now);
+                st.pomodoro.pause(st.now + 1.0);
+            }
+            Clock::Off => {}
+        }
+        match comes {
+            Comes::PopUp => st.hud = Some(crate::state::Hud { kind: HudKind::Volume { level: 0.5, muted: false }, until: st.now + 2.0 }),
+            Comes::Card => st.notify(Icon::Bell, palette::GREEN, "Budi", "Halo", 5.0, Some(crate::state::NoticeAction::OpenApp("Chat".into(), 1))),
+            Comes::Alarm => {
+                st.notify(Icon::Timer, palette::ORANGE, "Timer done", "5 min", 60.0, None);
+                st.set_notice_inline(InlineAction::StopAlarm);
+            }
+            _ => {}
+        }
+        st
+    }
+
+    /// Every song, clock and arrival together: never more than two rows, and
+    /// a song that sings is the top of them.
+    #[test]
+    fn the_top_and_the_one_row_under_it() {
+        for song in [Song::Sings, Song::NoLyrics, Song::Off] {
+            for clock in [Clock::Free, Clock::Focus, Clock::Watch, Clock::Paused, Clock::Off] {
+                for comes in [Comes::Nothing, Comes::Prayer, Comes::Iqomah, Comes::PopUp, Comes::Card, Comes::Alarm] {
+                    let st = arrange(song, clock, comes);
+                    let timed = clock != Clock::Off;
+                    let running = match (song, timed) {
+                        (Song::Off, true) => Some(Activity::Timer),
+                        (Song::Off, false) => None,
+                        // Only a song that sings gets the top with a timer.
+                        (Song::Sings, _) => Some(Activity::Media),
+                        (Song::NoLyrics, true) => Some(Activity::MediaTimer),
+                        (Song::NoLyrics, false) => Some(Activity::Media),
+                    };
+                    let row = match comes {
+                        Comes::Nothing if song == Song::Sings && timed => "timer",
+                        Comes::Nothing => "",
+                        // Alone, the card still sits under the resting clock.
+                        Comes::Card => "card",
+                        _ if running.is_none() => "",
+                        Comes::Prayer | Comes::Iqomah => "prayer",
+                        Comes::PopUp => "pop-up",
+                        Comes::Alarm => "alarm",
+                    };
+                    // With nothing running, the countdown is its own pill.
+                    let top = match comes {
+                        Comes::Prayer | Comes::Iqomah => running.or(Some(Activity::Prayer)),
+                        _ => running,
+                    };
+                    assert_eq!(stack(&st), (top, row), "{song:?} {clock:?} {comes:?}");
+                    // As tall as its top and that one row, never a third.
+                    let m = collapsed_mode(&st);
+                    if !row.is_empty() && row != "card" {
+                        let one = top.map(|a| geom(&Mode::Activity(a), &st).h).expect("a top");
+                        let under = if matches!(m, Mode::Hud(_) | Mode::Notice) { base_geom(&m, &st).h } else { PRAYER_ROW_H };
+                        assert_eq!(geom(&m, &st).h, one + under + CARD_INSET, "{song:?} {clock:?} {comes:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The timer's row takes nothing from the island above it: the same top
+    /// and height through the intro, a line, a break and a pause, in every
+    /// theme.
+    #[test]
+    fn a_song_s_stack_holds_through_its_intro_breaks_and_pauses() {
+        for theme in [Theme::Classic, Theme::Smoke, Theme::Glass, Theme::Aurora, Theme::Pill, Theme::EdgeLight, Theme::Diorama] {
+            let mut st = arrange(Song::Sings, Clock::Focus, Comes::Nothing);
+            st.settings.theme = theme;
+            let song = Mode::Activity(Activity::Media);
+            let mut first = None;
+            // The intro, a line, the break after 18 s; playing, then paused.
+            for (pos, on) in [(2.0, true), (12.0, true), (25.0, true), (41.0, true), (25.0, false), (12.0, false)] {
+                st.media.as_mut().unwrap().timeline = Timeline::new(pos, 200.0, 0.0, on);
+                st.media_paused_at = (!on).then_some(st.now);
+                let m = collapsed_mode(&st);
+                assert_eq!(m, Mode::Activity(Activity::LyricsTimer), "{theme:?} at {pos}, playing {on}");
+                let (g, top) = (geom(&m, &st), geom(&song, &st));
+                assert_eq!((g.w, g.h), (top.w, top.h + PRAYER_ROW_H + CARD_INSET), "{theme:?} at {pos}");
+                assert_eq!(g.h, *first.get_or_insert(g.h), "{theme:?} at {pos}, playing {on}");
+                assert!(song_shows(&m, &st));
+            }
+        }
+    }
+
+    /// The song above the row draws and wakes as it does alone; the
+    /// stopwatch's seconds wake the island too.
+    #[test]
+    fn the_row_under_a_song_adds_no_frames_of_its_own() {
+        let m = Mode::Activity(Activity::LyricsTimer);
+        let song = Mode::Activity(Activity::Media);
+        let mut st = arrange(Song::Sings, Clock::Focus, Comes::Nothing);
+        for (on, saver) in [(true, false), (true, true), (false, false)] {
+            st.media.as_mut().unwrap().timeline = Timeline::new(12.0, 200.0, 0.0, on);
+            st.media_paused_at = (!on).then_some(st.now);
+            st.power.saver = saver;
+            assert_eq!(is_live(&m, &st), on && !saver);
+            assert_eq!(next_wake(&m, &st), next_wake(&song, &st), "the app wakes for the countdown's second itself");
+        }
+        // Paused song, running stopwatch: its next second.
+        st.pomodoro.reset();
+        st.now = 100.0;
+        st.media.as_mut().unwrap().timeline = Timeline::new(12.0, 200.0, 0.0, false);
+        st.media_paused_at = Some(st.now);
+        st.stopwatch.start(99.75, st.local);
+        assert_eq!(collapsed_mode(&st), m);
+        let wake = next_wake(&m, &st).expect("its next second");
+        assert!((wake - 100.755).abs() < 1e-6, "{wake}");
+        assert_eq!(time_slot("1:02:59"), "0:00:00");
     }
 
     #[test]
@@ -1838,9 +2122,11 @@ mod tests {
     fn a_browser_s_media_and_a_song_without_lyrics_keep_the_island_compact() {
         let media = Mode::Activity(Activity::Media);
         let lrc = "[00:10.00]Paper lanterns on the line\n[00:14.00]Count the windows\n";
-        // A browser's tab with lyrics found: no line on the closed island.
+        // A browser's tab with lyrics found, Lyrics from browsers off: no
+        // line on the closed island.
         let mut tab = playing(Some(lrc));
         tab.media.as_mut().unwrap().app_id = "Brave".into();
+        tab.settings.lyrics_browser = false;
         assert!(!crate::pill::lyric::sings(&tab), "a browser never sings closed");
         assert_eq!(geom(&media, &tab).w, MEDIA_W);
         // Two rows: a song without lyrics (or a browser's) is one row, only as
@@ -1856,6 +2142,7 @@ mod tests {
         // A browser's stays compact even set to show a song's title all along.
         let mut tab = playing(Some(lrc));
         tab.media.as_mut().unwrap().app_id = "Brave".into();
+        tab.settings.lyrics_browser = false;
         tab.settings.music_two_rows = true;
         tab.settings.song_title_stays = true;
         tab.ui.peek_until = f64::NEG_INFINITY;
@@ -1865,6 +2152,42 @@ mod tests {
         sung.settings.music_two_rows = true;
         assert!(crate::pill::lyric::sings(&sung));
         assert!(geom(&media, &sung).h >= 60.0);
+    }
+
+    #[test]
+    fn a_browser_s_synced_song_sings_like_any_player_s() {
+        let media = Mode::Activity(Activity::Media);
+        let lrc = "[00:10.00]Paper lanterns on the line\n[00:14.00]Count the windows\n";
+        for two_rows in [false, true] {
+            let mut app = playing(Some(lrc));
+            app.settings.music_two_rows = two_rows;
+            let mut tab = playing(Some(lrc));
+            tab.settings.music_two_rows = two_rows;
+            tab.media.as_mut().unwrap().app_id = "Brave".into();
+            assert!(tab.settings.lyrics_browser && crate::pill::lyric::sings(&tab));
+            let (a, b) = (geom(&media, &app), geom(&media, &tab));
+            assert_eq!((a.w, a.h), (b.w, b.h), "two rows: {two_rows}");
+            // Paused, it keeps its size, as a player's does.
+            tab.media.as_mut().unwrap().timeline = Timeline::new(12.0, 200.0, 0.0, false);
+            assert!(crate::pill::lyric::sings(&tab));
+        }
+        // A browser's clip under a minute stays compact; a player's sings.
+        let clip = |app: &str| {
+            let mut st = playing(Some(lrc));
+            let m = st.media.as_mut().unwrap();
+            m.app_id = app.into();
+            m.timeline = Timeline::new(12.0, 30.0, 0.0, true);
+            st
+        };
+        assert!(!crate::pill::lyric::sings(&clip("Brave")));
+        assert_eq!(geom(&media, &clip("Brave")).w, MEDIA_W);
+        assert!(crate::pill::lyric::sings(&clip("Spotify.exe")));
+        // Without synced lyrics it stays compact, title only at a new song.
+        let mut plain = playing(Some("plain words\nno stamps\n"));
+        plain.media.as_mut().unwrap().app_id = "Brave".into();
+        plain.settings.song_title_stays = true;
+        plain.ui.peek_until = f64::NEG_INFINITY;
+        assert!(!crate::pill::lyric::sings(&plain) && !crate::pill::media::shows_song(&plain));
     }
 
     #[test]

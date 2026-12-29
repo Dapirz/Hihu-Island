@@ -3,9 +3,11 @@
 //! none, the song ("Title · artist"), the equalizer in the album's colour
 //! on the right, and a glow of that colour along the bottom edge (ref3).
 //! The pill is as wide as its text (spec 6.5): the song (up to the width
-//! the spec gives a title, 6.4), or the widest line sung so far in the
-//! track, so it settles early in a song instead of resizing at every line.
-//! The text stays centred while it does.
+//! the spec gives a title, 6.4), or the line being sung, opening out for a
+//! longer one [`GROW_LEAD_S`] before it comes. In a break in the middle of a
+//! song the lyric lane shows three dots ([`super::lyric`]) and the pill
+//! takes the next line's width as the break starts, so it doesn't move again
+//! when that line arrives. The text stays centred while it resizes.
 //!
 //! A new track's peek (`st.ui.peek_until`): text always shows here, so the
 //! peek picks which text. The title holds the middle for the peek even
@@ -193,6 +195,12 @@ pub fn is_live(st: &AppState) -> Option<bool> {
     Some(playing && !st.power.saver)
 }
 
+/// Whether the middle last showed the lane (a line or a break's dots) rather
+/// than the title (for the self-test).
+pub(crate) fn shows_lane() -> bool {
+    SUNG.get().0
+}
+
 /// The next line and the end of the peek (the line takes over from the
 /// title), whichever comes first.
 pub fn next_wake(st: &AppState) -> Option<f64> {
@@ -267,32 +275,43 @@ fn draw_text(ui: &mut Ui, st: &AppState, area: Rect, paused_a: f32, now: f64, so
     let song = Rect::new(area.center().x - song_w / 2.0, area.y, song_w, area.h);
     if !sung && !shows_song(st) {
         // A song without lyrics, past its new-track moment, set to show its
-        // title only then (a browser's media always): nothing in the middle.
+        // title only then (a browser's media without lyrics always): nothing
+        // in the middle.
         return BARE_W;
     }
     if !sung {
         // A line that just ended can't be drawn fading out (the lyric lane
         // has let go of it), so the title fades in on its own.
-        return fit(draw_song(ui, st, song, paused_a * k), SONG_MAX_W);
+        let title_w = fit(draw_song(ui, st, song, paused_a * k), SONG_MAX_W);
+        // In the intro, the pill opens out for a longer first line before it
+        // comes, as from line to line.
+        let next_w = next_line_w(ui, st);
+        return if next_w > 0.0 { title_w.max(fit(next_w, MAX_W)) } else { title_w };
     }
     if k < 1.0 {
         draw_song(ui, st, song, paused_a * (1.0 - k));
     }
     // The line's width (or its reading's when that is wider), and the next
     // line's once it's near: the pill opens out for a longer line before
-    // it comes, and closes in with a shorter one as it comes.
-    let next_w = super::lyric::upcoming(st)
-        .filter(|(_, at)| *at - st.now <= GROW_LEAD_S)
-        .map(|(text, _)| ui.c.measure(&text, &super::lyric::style(&st.settings), 4000.0).0)
-        .unwrap_or(0.0);
+    // it comes, and closes in with a shorter one as it comes. In a break
+    // the line's width is already the next one's (`super::lyric`).
+    let next_w = next_line_w(ui, st);
     line_w.map_or(FIT_W.get(), |w| fit(w.max(next_w), MAX_W))
 }
 
+/// The width of the next line, once it is [`GROW_LEAD_S`] away (else 0).
+fn next_line_w(ui: &mut Ui, st: &AppState) -> f32 {
+    match super::lyric::upcoming(st).filter(|(_, at)| *at - st.now <= GROW_LEAD_S) {
+        Some((i, _)) => super::lyric::line_w(st, i, |text, style| ui.c.measure(text, style, 10_000.0).0),
+        None => 0.0,
+    }
+}
+
 /// Whether the middle shows the song when nothing is sung: always for a
-/// song with synced lyrics (its intro and breaks), and for one without
+/// song with synced lyrics (its intro and end; its breaks show dots), and for one without
 /// unless set to show its title only for the moment a new track starts. A
-/// browser's media shows its title only then, whatever the setting: the
-/// island stays compact for a video or a tab's song.
+/// browser's media that doesn't sing shows its title only then, whatever the
+/// setting: the island stays compact for a video or a tab's song.
 pub(crate) fn shows_song(st: &AppState) -> bool {
     let stays = st.settings.song_title_stays && !st.media.as_ref().is_some_and(|m| poni_core::nowplaying::is_browser(&m.app_id));
     stays || super::lyric::sings(st) || st.now < st.ui.peek_until

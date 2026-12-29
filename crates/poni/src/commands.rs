@@ -69,6 +69,10 @@ pub enum Command {
     /// Keep the island open even when the cursor leaves.
     SetPinned(bool),
     Play(Sound),
+    /// Settings: hear an alarm tone once.
+    PreviewTone(u32),
+    /// Settings > About > Check now.
+    CheckUpdate,
     /// Open a URL in the default browser.
     OpenUrl(String),
     /// The song's lyrics are wrong: show another LRCLIB copy of it.

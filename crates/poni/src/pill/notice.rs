@@ -131,7 +131,7 @@ fn inline_done(st: &AppState, n: &Notice, a: InlineAction) -> bool {
         // Done once clicked: the app puts the check in the notice's icon.
         // Hide and Open take the notice away at once.
         InlineAction::Hide | InlineAction::Open => false,
-        InlineAction::TaskDone(_) | InlineAction::Snooze => n.icon == crate::icons::Icon::Check,
+        InlineAction::TaskDone(_) | InlineAction::Snooze | InlineAction::StopAlarm => n.icon == crate::icons::Icon::Check,
     }
 }
 

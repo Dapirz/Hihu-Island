@@ -294,6 +294,20 @@ fn version_zero() -> u32 {
     0
 }
 
+// Defaults that changed for new installs (no settings.json): a file written
+// without one of these fields keeps what it had.
+fn idle_battery_before() -> IdleBattery {
+    IdleBattery::On
+}
+
+fn expanded_width_before() -> f32 {
+    620.0
+}
+
+fn make_way_before() -> bool {
+    false
+}
+
 /// An app that locks the island while it's in front (Settings > Island >
 /// Lock in these apps): its program's file name, lowercase ("game.exe"),
 /// and the name it gives itself, for the menu.
@@ -325,7 +339,9 @@ pub struct Settings {
     pub theme: Theme,
     pub idle_style: IdleStyle,
     /// What the Clock look shows at rest, and when the battery shows
-    /// (`IdleBattery`).
+    /// (`IdleBattery`). A file from before this field keeps the old default,
+    /// On (new installs get Off).
+    #[serde(default = "idle_battery_before")]
     pub idle_battery: IdleBattery,
     pub idle_time: bool,
     pub idle_date: bool,
@@ -337,7 +353,9 @@ pub struct Settings {
     /// Grace period after the cursor leaves before collapsing (0 = the
     /// island starts closing on the next frame).
     pub collapse_delay_ms: u32,
-    /// Width of the expanded island in DIPs (bigger = roomier pages).
+    /// Width of the expanded island in DIPs (bigger = roomier pages). A file
+    /// without it keeps the old default, 620 (new installs get 560).
+    #[serde(default = "expanded_width_before")]
     pub expanded_width: f32,
     pub hide_in_fullscreen: bool,
     /// Step aside over maximized windows: the resting island turned into the
@@ -387,6 +405,8 @@ pub struct Settings {
     /// the top edge, see-through to clicks) when the pointer comes onto it,
     /// so a browser's tabs under it can be clicked, and opens only when the
     /// pointer is pushed up to the top edge. Back once the pointer leaves.
+    /// A file without it keeps the old default, off (new installs get on).
+    #[serde(default = "make_way_before")]
     pub make_way: bool,
     /// The open island's highlights, bars and lists glide as they change,
     /// whatever Windows' Animation effects say (battery saver still rests
@@ -442,6 +462,10 @@ pub struct Settings {
     /// The sung line fills with the cover's colour as it goes
     /// (`crate::karaoke`).
     pub lyrics_karaoke: bool,
+    /// A browser's media sings on the closed island like any player's, when
+    /// synced lyrics were found (off: it stays compact, lyrics on the Music
+    /// page only).
+    pub lyrics_browser: bool,
     /// Romanized "pronunciation" line under Japanese, Korean and Chinese lyrics.
     pub lyrics_pronunciation: bool,
     /// Shift synced lyrics: positive shows each line earlier (ms).
@@ -493,6 +517,14 @@ pub struct Settings {
     /// island shows brightness (experimental: Windows' window for it).
     pub hud_hide_windows_brightness: bool,
     pub sounds: bool,
+    /// The free timer's end and event or task reminders (with `sounds` on).
+    pub timer_sound: AlarmSound,
+    pub reminder_sound: AlarmSound,
+    /// Which of Windows' alarm tones rings, 1..=[`ALARM_TONES`].
+    pub alarm_tone: u32,
+    /// Ask GitHub for a newer release when the island opens, once a day at
+    /// most (`crate::update`).
+    pub update_check: bool,
     /// The island shows in screenshots, screen recordings and screen
     /// sharing. Off, Windows leaves it out (as it always does while the
     /// Glass theme or the Script page needs it out).
@@ -531,6 +563,24 @@ pub enum PrayerSound {
     Tone,
     Silent,
 }
+
+/// How the free timer's end, or a reminder, sounds (Settings > General >
+/// Alarm).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlarmSound {
+    /// A short soft chime.
+    Soft,
+    /// Windows' alarm, looping until it's stopped (at most 2 minutes), and
+    /// what a value this version doesn't know reads as (`other` has to be
+    /// the last variant).
+    #[default]
+    #[serde(other)]
+    Alarm,
+}
+
+/// The alarm tones Windows has (`Alarm01.wav` to `Alarm10.wav`).
+pub const ALARM_TONES: u32 = 10;
 
 /// Whose prayer times and Hijri dates the add-on follows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -645,14 +695,14 @@ impl Default for Settings {
             settings_version: SETTINGS_VERSION,
             theme: Theme::Classic,
             idle_style: IdleStyle::Clock,
-            idle_battery: IdleBattery::On,
+            idle_battery: IdleBattery::Off,
             idle_time: true,
             idle_date: false,
             idle_prayer: false,
             use_24h: true,
             hover_delay_ms: 220,
             collapse_delay_ms: 0,
-            expanded_width: 620.0,
+            expanded_width: 560.0,
             hide_in_fullscreen: true,
             step_aside: false,
             monitor: MonitorChoice::Primary,
@@ -669,7 +719,7 @@ impl Default for Settings {
             aurora_vivid: 80,
             aurora_depth: 80,
             aurora_daily: false,
-            make_way: false,
+            make_way: true,
             page_motion: true,
             show_media_activity: true,
             music_fps: 60,
@@ -690,6 +740,7 @@ impl Default for Settings {
             lyrics_bold: true,
             lyrics: true,
             lyrics_karaoke: true,
+            lyrics_browser: true,
             lyrics_pronunciation: true,
             lyrics_offset_ms: 0,
             lyrics_device_offsets: Vec::new(),
@@ -715,6 +766,10 @@ impl Default for Settings {
             hud_over_fullscreen: true,
             hud_hide_windows_brightness: true,
             sounds: true,
+            timer_sound: AlarmSound::Alarm,
+            reminder_sound: AlarmSound::Alarm,
+            alarm_tone: 1,
+            update_check: true,
             show_in_capture: true,
             start_page: "media".into(),
             remember_page: true,
@@ -833,8 +888,9 @@ impl Settings {
             self.music_fps = self.music_fps.clamp(15, 240);
         }
         self.collapse_delay_ms = self.collapse_delay_ms.min(5000);
+        self.alarm_tone = self.alarm_tone.clamp(1, ALARM_TONES);
         if !self.expanded_width.is_finite() {
-            self.expanded_width = 620.0;
+            self.expanded_width = 560.0;
         }
         self.expanded_width = self.expanded_width.clamp(480.0, 900.0);
         self.island_x = self.island_x.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0));
@@ -919,6 +975,36 @@ mod tests {
         }
         let odd: Settings = serde_json::from_str(r#"{"mic_key":"win_m"}"#).unwrap();
         assert_eq!(odd.mic_key, MicKey::CtrlAltM);
+    }
+
+    #[test]
+    fn new_installs_start_narrow_with_only_the_time_and_make_way() {
+        let new = Settings::default();
+        assert_eq!((new.expanded_width, new.idle_battery, new.make_way), (560.0, IdleBattery::Off, true));
+        assert_eq!((new.idle_time, new.idle_date, new.idle_prayer), (true, false, false));
+        assert!(new.lyrics && new.lyrics_karaoke && new.lyrics_browser);
+        // A file written without them keeps what it had.
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.expanded_width, old.idle_battery, old.make_way), (620.0, IdleBattery::On, false));
+        assert!(old.lyrics_browser);
+        // What a new install writes reads back as it is.
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!((back.expanded_width, back.idle_battery, back.make_way), (560.0, IdleBattery::Off, true));
+        let off = Settings { lyrics_browser: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.lyrics_browser);
+    }
+
+    #[test]
+    fn a_file_from_before_the_alarm_and_the_update_check_gets_both() {
+        let old: Settings = serde_json::from_str(r#"{"sounds":false}"#).unwrap();
+        assert_eq!((old.timer_sound, old.reminder_sound, old.alarm_tone, old.update_check), (AlarmSound::Alarm, AlarmSound::Alarm, 1, true));
+        assert!(!old.sounds);
+        let picked: Settings = serde_json::from_str(r#"{"timer_sound":"soft","reminder_sound":"later","alarm_tone":99,"update_check":false}"#).unwrap();
+        let picked = picked.sanitized();
+        assert_eq!((picked.timer_sound, picked.reminder_sound, picked.alarm_tone, picked.update_check), (AlarmSound::Soft, AlarmSound::Alarm, 10, false));
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&picked).unwrap()).unwrap();
+        assert_eq!((back.timer_sound, back.alarm_tone, back.update_check), (AlarmSound::Soft, 10, false));
     }
 
     #[test]

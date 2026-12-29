@@ -296,7 +296,7 @@ mod tests {
     const THEMES: [Theme; 7] = [Theme::Classic, Theme::Smoke, Theme::Glass, Theme::Pill, Theme::Diorama, Theme::EdgeLight, Theme::Aurora];
 
     fn state(theme: Theme) -> AppState {
-        let mut st = AppState::new(Settings { theme, ..Settings::default() }, Store::default());
+        let mut st = AppState::new(Settings { theme, idle_battery: IdleBattery::On, ..Settings::default() }, Store::default());
         st.power = PowerState { has_battery: true, percent: 76, charging: true, on_ac: true, saver: false };
         st.local.hour = 23;
         st.local.minute = 59;

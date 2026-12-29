@@ -14,7 +14,8 @@ impl App {
         let s = &self.st.settings;
         // A pop-up shows over it for its moment, when set to.
         let hud = s.hud_over_fullscreen && self.st.hud.is_some();
-        self.fullscreen_on && s.hide_in_fullscreen && !hud
+        // A ringing alarm shows its Stop over it.
+        self.fullscreen_on && s.hide_in_fullscreen && !hud && !self.st.alarm.ringing()
     }
 
     /// A pop-up came or went while a full-screen app is in front: the
@@ -123,6 +124,7 @@ impl App {
         }
         let locked = self.locked();
         if locked {
+            self.repin = false;
             self.st.pinned = false;
             self.cancel_hover();
             self.collapse();
@@ -167,6 +169,7 @@ impl App {
             return;
         }
         if now {
+            self.repin = false;
             self.st.pinned = false;
             self.cancel_hover();
             self.collapse();

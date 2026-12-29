@@ -50,6 +50,12 @@ pub struct Store {
     pub script: crate::script::Script,
     /// The Today page's own events.
     pub agenda: crate::agenda::Agenda,
+    /// When GitHub was last asked for a newer release (unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_checked: Option<i64>,
+    /// The newer release it named ("1.2.3"), until one asked says otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_latest: Option<String>,
 }
 
 impl Default for Store {
@@ -65,6 +71,8 @@ impl Default for Store {
             timer_min: 0,
             script: crate::script::Script::default(),
             agenda: crate::agenda::Agenda::default(),
+            update_checked: None,
+            update_latest: None,
         }
     }
 }

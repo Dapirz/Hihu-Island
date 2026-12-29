@@ -77,6 +77,7 @@ changed). Pages never call services; they push a `Command`, run after the frame.
 | `poni-camera` | camera pop-up or privacy dot on |
 | `poni-mic` | privacy dot on |
 | `poni-clip` | Clipboard add-on on |
+| `poni-update` | one check for a newer release: at most daily as the island opens, or Check now |
 | `poni-backdrop` | Glass theme, while the island can be seen and no full-screen app is in front |
 | `poni-thumbs` | from the first Shelf thumbnail |
 | `poni-snip` (the screen tools' overlay and its text reading), `poni-shell`, `poni-cities`, `poni-location`, `poni-romaji`, `poni-notify-*`, `poni-screen-*`, `poni-clip-*` (saving the history; keeping, copying back, showing and deleting its pictures), `autostart` | for one job, then gone |
@@ -238,11 +239,24 @@ Settings load leniently: one bad value goes back to its default, the rest stay. 
 keys from removed features are ignored. Import keeps what was there as
 "Hihu before import" first, and does nothing if that write fails.
 
+## Alarms
+
+The free timer's end and reminders queue in `crate::alarm::Alarms` (`st.alarm`):
+`AppState::sync_alarm` puts the first one's notice up and names the one to be heard,
+`app/alarm.rs` plays it (`services/sound.rs`) with a one-shot 2-minute timer. While one
+rings, full screen doesn't hide the island, a locked island keeps that notice clickable and
+the lock shortcut is its Stop. Once silent it lets other notices have their time.
+
+`hihu.exe --restore` (run by the uninstaller) only gives Windows its banners and volume bar
+back.
+
 ## Add-on downloads
 
 Only Prayer times and Japanese readings have files. `services/addons.rs` downloads them to
 `addons\<id>\<tag>\`, checks each against the size and SHA-256 built into the app, and
-deletes them when switched off. It tries this fork's GitHub releases first, then upstream's
+deletes them when switched off. A file the installer put in `addons\<tag>\` beside the exe
+is copied instead of downloaded when its size and SHA-256 match (those are never deleted).
+It tries this fork's GitHub releases first, then upstream's
 (`poni_core::addons::RELEASES`). A network failure retries with a growing wait; a wrong
 file is thrown away and not retried until off and on. New files need a new `tag`, a release
 holding them and new sizes and hashes.

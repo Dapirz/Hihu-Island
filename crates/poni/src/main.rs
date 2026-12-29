@@ -15,6 +15,7 @@
 mod plog;
 #[cfg(windows)]
 mod activities;
+mod alarm;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]

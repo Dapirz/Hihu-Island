@@ -118,7 +118,7 @@ pub fn target(mode: &Mode, st: &AppState) -> Target {
     // Else what's on top of the closed island: the song, the timer, or a
     // countdown with nothing else running.
     match activities::top_activity(mode, st) {
-        Some(Activity::Media | Activity::MediaTimer) => song(st),
+        Some(Activity::Media | Activity::MediaTimer | Activity::LyricsTimer) => song(st),
         // The stopwatch counts up to nothing: the track alone.
         Some(Activity::Timer) if activities::stopwatch_shows(st) => Target::NOTHING,
         Some(Activity::Timer) => timer(st),

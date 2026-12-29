@@ -91,6 +91,7 @@ impl App {
         }
         self.prayer_tick();
         self.script_tick();
+        self.sync_alarm();
         self.sync_fullscreen_hud();
         // The open page's add-on was switched off: its tab is gone.
         let gone = match self.st.page {
@@ -646,7 +647,7 @@ impl App {
         if let Some(h) = &self.st.hud {
             consider(h.until);
         }
-        if let Some(n) = &self.st.notice {
+        if let Some(n) = self.st.notice.as_ref().filter(|n| n.until.is_finite()) {
             consider(n.until);
         }
         consider(self.st.ui.import_armed_until);

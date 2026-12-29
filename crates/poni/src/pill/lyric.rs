@@ -2,7 +2,7 @@
 //! line is current, when the next one starts (a one-shot wake, never a
 //! poll), and drawing it with a short cross-fade when it changes.
 //! [`super::media`] calls [`draw`] where the title would go and falls back
-//! to the title when it returns `false`. Classic and Glass sing the
+//! to the title when it returns `None`. Classic and Glass sing the
 //! line the same way while a song has synced lyrics ([`sings`],
 //! `activities::draw_music`); their pill stays compact otherwise.
 //!
@@ -15,10 +15,15 @@
 //! anything, so it also never steps back a line for a report that lands a
 //! moment behind ([`steady`]).
 //!
-//! The title shows instead (no line, `false`) in the intro before a late
-//! first line and in instrumental breaks (the page's • • • rows), for songs
-//! without synced lyrics, with lyrics switched off, and once a pause has
-//! lasted [`PAUSE_HOLD_S`].
+//! The title shows instead (no line, `None`) in the intro before a late
+//! first line, after the last one, for songs without synced lyrics, with
+//! lyrics switched off, and once a pause has lasted [`PAUSE_HOLD_S`].
+//!
+//! An instrumental break in the middle of a song (the page's • • • rows,
+//! [`GAP_MIN_S`] or longer, words before and after) shows the page's three
+//! dots, filling as the break passes, and asks for the width of the line
+//! that follows, so the island moves once, as the break starts. The dots
+//! move only on frames drawn anyway (the equalizer's).
 //!
 //! Readings (`LyricsState::ruby`: romaji under Japanese, Korean and Chinese)
 //! sing along under the line, as on the Music page: the line as it is
@@ -36,10 +41,11 @@
 //! frames and no wakes: it moves on the equalizer's, which run whenever a
 //! song plays, save on battery saver, where the line stays whole.
 
+use crate::pages::media::{dots_breathe, gap_dots, DOTS_W, DOT_UNLIT};
 use crate::gfx::{Canvas, TextStyle, Weight};
 use poni_core::geom::Color;
 use poni_core::karaoke;
-use crate::state::{AppState, LyricsStatus};
+use crate::state::{AppState, LyricsStatus, MediaSession};
 use crate::ui::Ui;
 use poni_core::geom::{palette, Point, Rect};
 use poni_core::lrc::{LyricLine, Lyrics};
@@ -50,10 +56,11 @@ use std::cell::RefCell;
 /// As on the Music page: a line turns current this early, so the change
 /// lands as the line starts.
 const LYRIC_LEAD_S: f64 = 0.12;
-/// A pause this long before the first line (the page's intro rule) or after
-/// a line (an empty line in the lyrics) gives the pill back to the title.
-/// A shorter one keeps the line before it (before the first line: that
-/// line), so the title doesn't flash up for a breath.
+/// A pause this long before the first line (the page's intro rule) gives the
+/// pill to the title, and one this long after a line (an empty line in the
+/// lyrics) to the dots, or to the title after the last line. A shorter one
+/// keeps the line before it (before the first line: that line), so neither
+/// flashes up for a breath.
 const GAP_MIN_S: f64 = 3.0;
 /// A paused song keeps its line this long, so a short pause doesn't swap the
 /// line for the title and back; then the title says what is paused.
@@ -89,11 +96,14 @@ const LINE_BOX: f32 = 20.0;
 const READING_BOX: f32 = 16.0;
 /// The reading is this opaque, as under the Music page's lines.
 const READING_ALPHA: f32 = 0.78;
+/// [`Shown::line`] for a break's dots (its text is empty).
+const DOTS: usize = usize::MAX;
 
 /// Draw the current line centred in `area`, its reading under it when it
-/// has one, cross-fading when it changes. Returns how wide the line is (or
-/// its reading, the wider of the two) for the pill's width; `None` = no line
-/// to show now (draw the title instead).
+/// has one, or a break's dots, cross-fading when it changes. Returns how wide
+/// the line is (or its reading, the wider of the two; in a break, the line
+/// that follows) for the pill's width; `None` = nothing to show now (draw the
+/// title instead).
 ///
 /// `area` is the line's slot at the pill's settled size: a line laid out in
 /// a narrower slot ends in an ellipsis. While the pill still grows or
@@ -106,30 +116,36 @@ pub fn draw(ui: &mut Ui, st: &AppState, area: Rect) -> Option<f32> {
     with_state(|s| s.draw(ui, st, area)).flatten()
 }
 
+/// Whether the lane last drew a break's dots (for the self-test).
+pub(crate) fn dots_shown() -> bool {
+    with_state(|s| s.shown.as_ref().is_some_and(|s| s.line == DOTS)).unwrap_or(false)
+}
+
 /// The colour the sung part of a line takes, when lines fill at all: Karaoke
 /// on and not on battery saver. `light`: the look is a light one.
 pub(crate) fn fill_colour(st: &AppState, light: bool) -> Option<Color> {
     (st.settings.lyrics_karaoke && !st.power.saver).then(|| karaoke::colour(st.media.as_ref().and_then(|m| m.art_color), light))
 }
 
-/// The next line to be sung and when it starts (app clock), while the
-/// song plays: the pill grows for a longer one a moment before it comes.
-pub fn upcoming(st: &AppState) -> Option<(String, f64)> {
-    let (next, at) = with_state(|s| {
-        let p = s.follow.update(st)?;
-        let l = followed(st)?;
-        let at = p.wake?;
-        let from = p.line.map_or(0, |i| i + 1);
-        let i = (from..l.lines.len()).find(|&i| has_text(&l.lines[i]))?;
-        Some((i, at))
-    })
-    .flatten()?;
+/// The line that takes over next (an index into `Lyrics::lines`) and when
+/// (app clock), while the song plays: the pill grows for a longer one a
+/// moment before it comes. Nothing while what comes next is a break.
+pub fn upcoming(st: &AppState) -> Option<(usize, f64)> {
     st.media.as_ref().filter(|m| m.is_playing())?;
-    Some((line_text(st, next)?.to_string(), at))
+    let p = with_state(|s| s.follow.update(st)).flatten()?;
+    Some((p.next?, p.wake?))
+}
+
+/// How wide line `i` is on the island: its words, or its reading when that
+/// is wider. `measure` says how wide a text is in a style.
+pub(crate) fn line_w(st: &AppState, i: usize, mut measure: impl FnMut(&str, &TextStyle) -> f32) -> f32 {
+    let w = line_text(st, i).map_or(0.0, |t| measure(t, &style(&st.settings)));
+    let reading = reading_at(st, i).map_or(0.0, |r| measure(&r, &reading_style()));
+    w.max(reading)
 }
 
 /// When the next line starts, for the app's one-shot wake. Also when an
-/// instrumental break ends, and once while paused: when the pause has lasted
+/// instrumental break starts, and once while paused: when the pause has lasted
 /// long enough for the title to come back. Nothing while the line can't
 /// change.
 pub fn next_wake(st: &AppState) -> Option<f64> {
@@ -138,8 +154,8 @@ pub fn next_wake(st: &AppState) -> Option<f64> {
 
 /// Whether the music pill sings this song: lyrics on, synced lyrics found
 /// for this track, and a player that says how long it is. Playing or not,
-/// and in the intro and the breaks too (the title shows then), so a pill
-/// that sings keeps its size for the whole song.
+/// and in the intro and the breaks too (the title and the dots show then),
+/// so a pill that sings keeps its height for the whole song.
 pub fn sings(st: &AppState) -> bool {
     followed(st).is_some()
 }
@@ -151,14 +167,23 @@ pub fn reads(st: &AppState) -> bool {
     sings(st) && st.settings.lyrics_pronunciation && st.lyrics.ruby.iter().any(|p| p.iter().any(|r| !r.roman.is_empty()))
 }
 
+/// A browser's media shorter than this is a social clip (Instagram, TikTok,
+/// X), not a song to sing along to: the island stays compact for it.
+const BROWSER_CLIP_S: f64 = 60.0;
+
+/// Whether this is a browser's media that doesn't sing on the closed island,
+/// synced lyrics or not (they stay on the Music page): Lyrics from browsers
+/// is off, or it's a short clip.
+fn browser_keeps_compact(st: &AppState, m: &MediaSession) -> bool {
+    poni_core::nowplaying::is_browser(&m.app_id) && (!st.settings.lyrics_browser || m.timeline.duration_s < BROWSER_CLIP_S)
+}
+
 /// The lyrics the pill follows for the song playing now (see [`sings`]).
 fn followed(st: &AppState) -> Option<&Lyrics> {
     let m = st.media.as_ref()?;
     let lyr = &st.lyrics;
-    // A song without a known length has no position to follow. A browser's
-    // media never sings on the closed island: a video or a tab's song keeps
-    // the compact island, out of the way (its lyrics stay on the Music page).
-    if !st.settings.lyrics || lyr.status != LyricsStatus::Found || lyr.track_key != m.track_key || !m.timeline.has_duration() || poni_core::nowplaying::is_browser(&m.app_id) {
+    // A song without a known length has no position to follow.
+    if !st.settings.lyrics || lyr.status != LyricsStatus::Found || lyr.track_key != m.track_key || !m.timeline.has_duration() || browser_keeps_compact(st, m) {
         return None;
     }
     lyr.lyrics.as_ref().filter(|l| l.synced)
@@ -256,6 +281,11 @@ fn steady(shown: Option<Spot>, new: Spot, t: f64) -> Spot {
 struct Pick {
     /// The line being sung (an index into `Lyrics::lines`), `None` in a break.
     line: Option<usize>,
+    /// In a break in the middle of the song (words before it and after):
+    /// when it started and when it ends (lyric seconds).
+    gap: Option<(f64, f64)>,
+    /// The line that takes over at the next change, when that is a line.
+    next: Option<usize>,
     /// When that line became current (app clock).
     started: f64,
     /// Where the song is now (lyric seconds, the lead aside).
@@ -329,12 +359,16 @@ impl Follow {
             self.spot = Some(spot);
             self.started = at - (t - spot.start).max(0.0) / rate;
         }
+        let next = spot.next.and_then(|n| l.line_index_at(n)).filter(|&i| has_text(&l.lines[i]));
+        // Words before and after: not the intro, not the end.
+        let mid = spot.line.is_none() && next.is_some() && l.lines.iter().any(|x| has_text(x) && x.time_s <= spot.start);
+        let gap = spot.next.filter(|_| mid).map(|end| (spot.start, end));
         let wake = match hold_end {
-            // Paused: the line can't change, but the title comes back once the hold is over.
-            Some(end) => spot.line.map(|_| end),
+            // Paused: nothing changes, but the title comes back once the hold is over.
+            Some(end) => (spot.line.is_some() || gap.is_some()).then_some(end),
             None => spot.next.map(|n| at + (n - t).max(0.0) / rate + WAKE_PAD_S),
         };
-        Some(Pick { line: spot.line, started: self.started, t: t - LYRIC_LEAD_S, wake })
+        Some(Pick { line: spot.line, gap, next, started: self.started, t: t - LYRIC_LEAD_S, wake })
     }
 }
 
@@ -360,8 +394,9 @@ fn reading_sig(st: &AppState, i: usize) -> usize {
 
 // ---------------------------------------------------------------- drawing
 
-/// The line on screen, and the change that brought it.
+/// The line on screen (or a break's dots), and the change that brought it.
 struct Shown {
+    /// An index into `Lyrics::lines`, or [`DOTS`].
     line: usize,
     text: String,
     /// Its reading in Latin letters ([`reading_at`]), built once for the
@@ -373,7 +408,8 @@ struct Shown {
     /// The width of the slot it was last drawn in: a line that leaves keeps
     /// its layout while the pill takes the next line's size.
     slot_w: f32,
-    /// How much of it is sung (Karaoke), and of the one leaving.
+    /// How much of it is sung (Karaoke; for dots, how far the break is), and
+    /// of the one leaving.
     share: f32,
     leaving_share: f32,
     /// The line it replaced, with its reading (and its slot's width), rising
@@ -455,37 +491,51 @@ impl State {
         let now = st.now;
         let pick = self.follow.update(st);
         let on_screen = self.seen(now, pick.and_then(|p| p.wake));
-        let Some((i, text)) = pick.and_then(|p| p.line.and_then(|i| line_text(st, i).map(|t| (i, t)))) else {
+        let what = pick.and_then(|p| match (p.line, p.gap) {
+            (Some(i), _) => line_text(st, i).map(|t| (i, t)),
+            (None, Some(_)) => Some((DOTS, "")),
+            (None, None) => None,
+        });
+        let Some((i, text)) = what else {
             self.shown = None;
             return None;
         };
         let colour = fill_colour(st, ui.c.look().light);
-        let share = match (colour, pick, st.lyrics.lyrics.as_ref()) {
-            (Some(_), Some(p), Some(l)) => {
+        let share = match (pick, st.lyrics.lyrics.as_ref()) {
+            (Some(Pick { gap: Some((from, to)), t, .. }), _) => (((t + LYRIC_LEAD_S - from) / (to - from).max(0.05)) as f32).clamp(0.0, 1.0),
+            (Some(p), Some(l)) if colour.is_some() => {
                 let t = self.follow.hold.at(u64::from(self.follow.generation) << 32 | i as u64, p.t);
                 let start = l.lines.get(i).map_or(0.0, |x| x.time_s);
                 karaoke::sung(t, start, l.lines.get(i + 1).map(|x| x.time_s), text)
             }
             _ => 0.0,
         };
+        // The dots breathe on the frames the bars draw, while the song plays.
+        let playing = st.media.as_ref().is_some_and(|m| m.is_playing());
+        let breathe = if playing && !st.power.saver { dots_breathe(now) } else { 1.0 };
         let shown = self.show(now, on_screen, i, text, reading_sig(st, i), || reading_at(st, i));
         let line_style = style(&st.settings);
-        let line_w = ui.c.measure(&shown.text, &line_style, 10_000.0).0;
-        let reading_w = shown.reading.as_ref().map_or(0.0, |r| ui.c.measure(r, &reading_style(), 10_000.0).0);
-        let w = line_w.max(reading_w);
+        let w = match pick.filter(|p| p.gap.is_some()).and_then(|p| p.next) {
+            // A break asks for the room of the line that follows it.
+            Some(next) => line_w(st, next, |t, s| ui.c.measure(t, s, 10_000.0).0),
+            None => {
+                let text_w = ui.c.measure(&shown.text, &line_style, 10_000.0).0;
+                let reading_w = shown.reading.as_ref().map_or(0.0, |r| ui.c.measure(r, &reading_style(), 10_000.0).0);
+                text_w.max(reading_w)
+            }
+        };
         if area.w < MIN_W {
             return Some(w);
         }
         let area = area.inset(-SLACK, 0.0);
         shown.slot_w = area.w;
         shown.share = share;
-        let fill = colour.map(|c| (c, share));
         // On battery saver a change is a plain swap: one frame a line, not a
         // fade's worth (the change repeats all song long).
         let k = if st.power.saver { 1.0 } else { ((now - shown.since) / FADE_S) as f32 };
         if k >= 1.0 {
             shown.leaving = None;
-            words(ui.c, &line_style, &shown.text, shown.reading.as_deref(), area, fill);
+            row(ui.c, &line_style, &shown.text, shown.reading.as_deref(), area, colour, share, breathe);
             return Some(w);
         }
         // Moving lines glide between pixels; at rest they sit on whole pixels.
@@ -494,10 +544,10 @@ impl State {
         let ((come_a, come_dy), (gone_a, gone_dy)) = fade(k);
         if let Some((old, old_reading, w)) = shown.leaving.as_ref().filter(|_| gone_a > 0.0) {
             let r = Rect::from_center(area.center(), *w, area.h).offset(0.0, gone_dy);
-            let fill = colour.map(|c| (c, shown.leaving_share));
-            ui.c.with_alpha(gone_a, |c| words(c, &line_style, old, old_reading.as_deref(), r, fill));
+            let share = shown.leaving_share;
+            ui.c.with_alpha(gone_a, |c| row(c, &line_style, old, old_reading.as_deref(), r, colour, share, 1.0));
         }
-        ui.c.with_alpha(come_a, |c| words(c, &line_style, &shown.text, shown.reading.as_deref(), area.offset(0.0, come_dy), fill));
+        ui.c.with_alpha(come_a, |c| row(c, &line_style, &shown.text, shown.reading.as_deref(), area.offset(0.0, come_dy), colour, share, breathe));
         ui.c.set_text_snap(snap);
         Some(w)
     }
@@ -516,6 +566,35 @@ fn rows(area: Rect, reading: bool) -> (Rect, Option<Rect>) {
 
 /// The part of a filling line not sung yet is this white.
 pub(crate) const UNSUNG: f32 = 0.6;
+
+/// What one row of the lane paints: a line and its reading, or (an empty
+/// `text`) a break's dots. `colour`: the sung colour, when lines fill;
+/// `share`: how much is sung, or how far the break is.
+#[allow(clippy::too_many_arguments)]
+fn row(c: &mut Canvas, style: &TextStyle, text: &str, reading: Option<&str>, area: Rect, colour: Option<Color>, share: f32, breathe: f32) {
+    if text.is_empty() {
+        dots(c, area, colour, share, breathe);
+    } else {
+        words(c, style, text, reading, area, colour.map(|x| (x, share)));
+    }
+}
+
+/// A break's three dots in the middle of `area`, in the lines' colours: they
+/// fill with the cover's colour when lines do, else in the plain text colour.
+fn dots(c: &mut Canvas, area: Rect, colour: Option<Color>, share: f32, breathe: f32) {
+    let mid = area.center();
+    gap_dots(mid.x - DOTS_W / 2.0, mid.y, 1.0, Some(share), breathe, |at, r, full| match colour {
+        Some(sung) => {
+            if full < 1.0 {
+                c.fill_circle(at, r, Color::white(DOT_UNLIT * (1.0 - full)));
+            }
+            if full > 0.0 {
+                c.fill_circle(at, r, sung.mul_alpha(full));
+            }
+        }
+        None => c.fill_circle(at, r, palette::TEXT.mul_alpha(DOT_UNLIT + (1.0 - DOT_UNLIT) * full)),
+    });
+}
 
 /// A line centred in `area`, with its reading under it when it has one;
 /// `fill`: the sung colour and how much of them is sung (Karaoke).
@@ -588,7 +667,7 @@ mod tests {
     #[test]
     fn picks_the_line_being_sung() {
         let l = parse_lrc(SONG);
-        // The first line starts late: the intro shows the title until then.
+        // The first line starts late: the intro, until then.
         assert_eq!(spot_at(&l, 2.0), Some(spot(None, 0.0, Some(10.0))));
         assert_eq!(spot_at(&l, 9.99), Some(spot(None, 0.0, Some(10.0))));
         assert_eq!(spot_at(&l, 10.0), Some(spot(Some(0), 10.0, Some(14.0))));
@@ -599,9 +678,9 @@ mod tests {
     }
 
     #[test]
-    fn long_breaks_show_the_title_and_short_ones_keep_the_line() {
+    fn long_breaks_leave_the_line_and_short_ones_keep_it() {
         let l = parse_lrc(SONG);
-        // 12 s of instrumental: the title, until the next line.
+        // 12 s of instrumental: a break, until the next line.
         assert_eq!(spot_at(&l, 18.0), Some(spot(None, 18.0, Some(30.0))));
         assert_eq!(spot_at(&l, 29.0), Some(spot(None, 18.0, Some(30.0))));
         // A 1 s pause: the line before it stays, through to the next line.
@@ -713,6 +792,77 @@ mod tests {
         assert!((p.wake.unwrap() - (400.0 + 0.88 / 2.0 + WAKE_PAD_S)).abs() < 1e-9);
     }
 
+    /// What the lane has at lyric position `pos` of `lrc`.
+    fn pick(lrc: &str, pos: f64) -> Pick {
+        let mut st = song(lrc);
+        report(&mut st, 100.0, pos, true);
+        Follow::default().update(&st).unwrap()
+    }
+
+    #[test]
+    fn only_a_break_in_the_middle_shows_dots() {
+        // The intro: the title (no line, no dots), the first line next.
+        let p = pick(SONG, 2.0);
+        assert_eq!((p.line, p.gap, p.next), (None, None, Some(0)));
+        // A line followed by a break: nothing grows ahead of the break.
+        let p = pick(SONG, 16.0);
+        assert_eq!((p.line, p.gap, p.next), (Some(1), None, None));
+        // The break: dots, with the line after it next.
+        let p = pick(SONG, 20.0);
+        assert_eq!((p.line, p.gap, p.next), (None, Some((18.0, 30.0)), Some(3)));
+        // A short pause: the line stays, the next one after it.
+        let p = pick(SONG, 31.0);
+        assert_eq!((p.line, p.gap, p.next), (Some(3), None, Some(5)));
+        // After the last line: the title.
+        let ended = "[00:10.00]Only line\n[00:20.00]\n";
+        let p = pick(ended, 25.0);
+        assert_eq!((p.line, p.gap, p.next), (None, None, None));
+        // An empty first row is still the intro.
+        let p = pick("[00:00.00]\n[00:05.00]Late\n", 1.0);
+        assert_eq!((p.gap, p.next), (None, Some(1)));
+    }
+
+    #[test]
+    fn a_browser_song_that_stays_compact_has_no_dots() {
+        let mut st = song(SONG);
+        report(&mut st, 100.0, 20.0, true);
+        st.media.as_mut().unwrap().app_id = "Brave".into();
+        assert!(Follow::default().update(&st).unwrap().gap.is_some());
+        st.settings.lyrics_browser = false;
+        assert_eq!(Follow::default().update(&st), None);
+    }
+
+    #[test]
+    fn a_break_takes_the_width_of_the_line_after_it() {
+        let mut st = song_ja();
+        st.lyrics.lyrics = Some(parse_lrc("[00:10.00]紙の舟よ\n[00:14.00]\n[00:30.00]光を見つける\n"));
+        st.lyrics.ruby = vec![Vec::new(), Vec::new(), pieces(&[("光を", "hikari wo"), ("見つける", "mitsukeru")])];
+        // A stand-in for the canvas: a DIP a byte.
+        let width = |st: &AppState, i| line_w(st, i, |t, _| t.len() as f32);
+        let mut f = Follow::default();
+        report(&mut st, 100.0, 20.0, true);
+        let in_break = f.update(&st).unwrap();
+        let asked = width(&st, in_break.next.unwrap());
+        report(&mut st, 110.0, 30.0, true);
+        let arrived = f.update(&st).unwrap();
+        assert_eq!(width(&st, arrived.line.unwrap()), asked);
+        // The reading counts when it is the wider.
+        assert_eq!(asked, "hikari wo mitsukeru".len() as f32);
+    }
+
+    #[test]
+    fn a_line_leaves_for_the_dots_and_they_for_the_next() {
+        let mut s = State::default();
+        assert!(!s.seen(100.0, Some(103.0)));
+        s.show(100.0, false, 1, "Before", 0, || None);
+        assert!(s.seen(103.0, Some(110.0)));
+        let dots = s.show(103.0, true, DOTS, "", 0, || None);
+        assert_eq!((dots.leaving.clone().map(|l| l.0), dots.since), (Some("Before".to_string()), 103.0));
+        assert!(s.seen(110.0, Some(113.0)));
+        let after = s.show(110.0, true, 3, "After", 0, || None);
+        assert_eq!((after.leaving.clone().map(|l| l.0), after.since), (Some(String::new()), 110.0));
+    }
+
     #[test]
     fn a_line_keeps_its_start_while_it_is_sung() {
         let mut st = song(SONG);
@@ -730,6 +880,7 @@ mod tests {
 
     #[test]
     fn a_pause_holds_the_line_then_gives_it_back_to_the_title() {
+        // (In a break too: the dots are held, then the title.)
         let mut st = song(SONG);
         let mut f = Follow::default();
         report(&mut st, 100.0, 12.0, true);
@@ -745,10 +896,15 @@ mod tests {
         report(&mut st, 110.0, 13.0, true);
         st.media_paused_at = None;
         assert_eq!(f.update(&st).unwrap().line, Some(0));
-        // Paused in a break: nothing to hold, no wake.
+        // Paused in a break: the dots hold, still, and then the title.
         report(&mut st, 120.0, 20.0, false);
         st.media_paused_at = Some(120.0);
-        assert_eq!(f.update(&st).map(|p| (p.line, p.wake)), Some((None, None)));
+        let p = f.update(&st).unwrap();
+        assert_eq!((p.line, p.gap, p.wake), (None, Some((18.0, 30.0)), Some(120.0 + PAUSE_HOLD_S)));
+        st.now = 120.0 + PAUSE_HOLD_S - 0.5;
+        assert_eq!(f.update(&st).unwrap().t, p.t, "the break doesn't pass while paused");
+        st.now = 120.0 + PAUSE_HOLD_S;
+        assert_eq!(f.update(&st), None);
         // A session that was never playing here: the title.
         st.media_paused_at = None;
         assert_eq!(f.update(&st), None);

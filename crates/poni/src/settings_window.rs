@@ -27,12 +27,12 @@ use crate::motion::{mkey, Motion, SCROLLING, SLIDE, SWITCHING, WASH};
 use crate::pages::settings::{draw_switch, picker_width};
 use crate::pages::PageKind;
 use crate::pill::status;
-use crate::state::AppState;
+use crate::state::{AppState, UpdateNote};
 use crate::ui::{wid, wid_n, CursorKind, Hit, Input, MouseButton, PillStyle, Ui, PILL_SMALL};
 use crate::version::VERSION;
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::svgpath::Seg;
-use poni_core::settings::{AuroraColour, ColourFormat, IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Settings, Theme};
+use poni_core::settings::{AlarmSound, ALARM_TONES, AuroraColour, ColourFormat, IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Settings, Theme};
 use std::cell::RefCell;
 
 /// The card, in DIPs. Windows' window gives it room for its shadow and is
@@ -312,6 +312,12 @@ pub enum Key {
     SyuruqBefore,
     Autostart,
     Sounds,
+    TimerSound,
+    ReminderSound,
+    AlarmTone,
+    UpdateCheck,
+    UpdateNow,
+    UpdateGet,
     ShowInCapture,
     Clock24,
     IdleLook,
@@ -336,6 +342,7 @@ pub enum Key {
     LockPosition,
     Fullscreen,
     Lyrics,
+    LyricsBrowser,
     Pronunciation,
     MediaActivity,
     Karaoke,
@@ -454,7 +461,7 @@ fn switch(key: Key, label: &str, sub: Option<&str>, on: bool) -> Item {
 pub enum Block {
     /// Rows on one card, with a caption above it.
     Group(Option<&'static str>, Vec<Item>),
-    /// This copy's version, Check now, and a new version when there is one.
+    /// This copy's version.
     Version,
     /// The themes as cards with a small picture of each.
     Themes,
@@ -485,6 +492,7 @@ const HOVER: [(u32, &str); 3] = [(120, "Quick"), (220, "Normal"), (450, "Slow")]
 const IDLE_BATTERY: [(IdleBattery, &str); 4] = [(IdleBattery::On, "On"), (IdleBattery::Unplugged, "Unplugged"), (IdleBattery::Low, "When low"), (IdleBattery::Off, "Off")];
 /// How long it stays open after the pointer leaves (ms).
 const CLOSE: [(u32, &str); 3] = [(0, "At once"), (400, "Short"), (1000, "Long")];
+const ALARM_SOUNDS: [(AlarmSound, &str); 2] = [(AlarmSound::Alarm, "Alarm"), (AlarmSound::Soft, "Soft")];
 const DISPLAYS: [(MonitorChoice, &str); 2] = [(MonitorChoice::Primary, "Main display"), (MonitorChoice::Cursor, "Under the pointer")];
 const FULLSCREEN: [(bool, &str); 2] = [(true, "Hide"), (false, "Stay on top")];
 /// How the closed island opens: when the pointer rests on it, or a click.
@@ -640,11 +648,20 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
         Section::General => {
             let rows = vec![
                 item(Key::Autostart, AUTOSTART.0, Some(AUTOSTART.1), Ctl::Switch(st.ui.autostart)),
-                switch(Key::Sounds, "Sounds", Some("A soft sound for timers, drops and reminders"), s.sounds),
+                switch(Key::Sounds, "Sounds", Some("For timers, drops and reminders"), s.sounds),
                 switch(Key::Clock24, "24-hour clock", None, s.use_24h),
                 switch(Key::ShowInCapture, "Show in screenshots", Some("And in recordings and screen sharing (Glass always hides it)"), s.show_in_capture),
             ];
-            vec![Block::Version, Block::Group(None, rows)]
+            let tone = match s.lock_shortcut {
+                true => format!("Windows' own; rings till stopped ({} too), 2 min at most", s.lock_key.label()),
+                false => "Windows' own; it rings until stopped, 2 minutes at most".to_string(),
+            };
+            let alarm = vec![
+                item(Key::TimerSound, "Timer", Some("When the free timer ends"), Ctl::Choice(names(&ALARM_SOUNDS), chosen(&ALARM_SOUNDS, s.timer_sound))),
+                item(Key::ReminderSound, "Reminders", Some("Events and tasks on the calendar"), Ctl::Choice(names(&ALARM_SOUNDS), chosen(&ALARM_SOUNDS, s.reminder_sound))),
+                item(Key::AlarmTone, "Alarm tone", Some(&tone), Ctl::Stepper(format!("Alarm {}", s.alarm_tone))),
+            ];
+            vec![Block::Version, Block::Group(None, rows), Block::Group(Some("Alarm"), alarm)]
         }
         Section::Appearance => vec![Block::Themes],
         Section::Island => {
@@ -696,6 +713,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 Some("Lyrics"),
                 vec![
                     switch(Key::Lyrics, "Synced lyrics", Some("Lyrics move with the song, from LRCLIB"), s.lyrics),
+                    switch(Key::LyricsBrowser, "Lyrics from browsers", Some("On the closed island, for songs with synced lyrics. Videos and short clips stay compact."), s.lyrics_browser),
                     switch(Key::Karaoke, "Karaoke", Some("The line fills with the cover's colour as it's sung. The timing within a line is a guess."), s.lyrics_karaoke),
                     switch(Key::Pronunciation, "Lyrics pronunciation", Some("Romaji, pinyin and Korean under the lines"), s.lyrics_pronunciation),
                     item(Key::LyricsOffset, "Timing", Some("Shift every line earlier or later"), Ctl::Stepper(offset_text(s.lyrics_offset_ms))),
@@ -917,6 +935,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
         }
         Section::About => vec![
             Block::Version,
+            Block::Group(Some("Updates"), update_rows(st)),
             Block::Group(
                 None,
                 vec![
@@ -946,6 +965,25 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             ),
         ],
     }
+}
+
+/// Settings > About > Updates.
+fn update_rows(st: &AppState) -> Vec<Item> {
+    let newer = st.newer_version().map(|v| format!("Version {} is out", poni_core::update::text(v)));
+    let answer = match st.ui.update_note {
+        Some(UpdateNote::Checking) => "Checking\u{2026}".to_string(),
+        Some(UpdateNote::Latest) => "You have the latest version".to_string(),
+        Some(UpdateNote::Unreachable) => "Couldn't reach GitHub".to_string(),
+        Some(UpdateNote::Newer) | None => newer.clone().unwrap_or_else(|| "Ask GitHub now".to_string()),
+    };
+    let mut rows = vec![
+        switch(Key::UpdateCheck, "Check for updates", Some("Once a day at most, when the island opens. Asks GitHub."), st.settings.update_check),
+        item(Key::UpdateNow, "Check now", Some(&answer), Ctl::Button("Check now")),
+    ];
+    if let Some(newer) = newer {
+        rows.push(item(Key::UpdateGet, "New version", Some(&newer), Ctl::Button("Get it")));
+    }
+    rows
 }
 
 /// The widget id of `key`'s row in `section` (the self-test's film).
@@ -983,6 +1021,36 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             return;
         }
         Key::Sounds => s.sounds = !s.sounds,
+        Key::TimerSound => match act {
+            Act::Pick(i) if i < ALARM_SOUNDS.len() => s.timer_sound = ALARM_SOUNDS[i].0,
+            _ => return,
+        },
+        Key::ReminderSound => match act {
+            Act::Pick(i) if i < ALARM_SOUNDS.len() => s.reminder_sound = ALARM_SOUNDS[i].0,
+            _ => return,
+        },
+        Key::AlarmTone => {
+            let tone = (i64::from(s.alarm_tone) + i64::from(step)).clamp(1, i64::from(ALARM_TONES)) as u32;
+            if tone == s.alarm_tone {
+                return;
+            }
+            s.alarm_tone = tone;
+            // Heard once as it's picked.
+            if s.sounds {
+                st.cmd(Command::PreviewTone(tone));
+            }
+        }
+        Key::UpdateCheck => s.update_check = !s.update_check,
+        Key::UpdateNow => {
+            st.cmd(Command::CheckUpdate);
+            return;
+        }
+        Key::UpdateGet => {
+            if let Some(v) = st.newer_version() {
+                st.cmd(Command::OpenUrl(poni_core::update::release_url(v)));
+            }
+            return;
+        }
         Key::ShowInCapture => s.show_in_capture = !s.show_in_capture,
         Key::Clock24 => s.use_24h = !s.use_24h,
         Key::IdleLook => {
@@ -1067,6 +1135,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         },
         Key::Lyrics => s.lyrics = !s.lyrics,
         Key::Karaoke => s.lyrics_karaoke = !s.lyrics_karaoke,
+        Key::LyricsBrowser => s.lyrics_browser = !s.lyrics_browser,
         Key::Pronunciation => s.lyrics_pronunciation = !s.lyrics_pronunciation,
         Key::MediaActivity => s.show_media_activity = !s.show_media_activity,
         Key::MusicProgress => s.music_progress = !s.music_progress,
@@ -1724,6 +1793,10 @@ fn draw_sidebar(ui: &mut Ui, st: &mut AppState, side: Rect, section: Section, m:
         } else {
             ui.c.fill_rrect(tile, 6.0, s.tint());
             ui.c.icon(s.icon(), Rect::from_center(tile.center(), 14.0, 14.0), palette::ON_ACCENT);
+        }
+        // A newer release is known: a dot on About.
+        if *s == Section::About && st.newer_version().is_some() {
+            ui.c.fill_circle(Point::new(r.right() - 12.0, r.center().y), 4.0, st.accent);
         }
         let tx = tile.right() + 10.0;
         let style = TextStyle::body().weight(if on { Weight::Semibold } else { Weight::Regular }).color(if on { palette::TEXT } else { Color::white(0.82) });
@@ -2559,6 +2632,8 @@ mod tests {
         // For the screen tools' menus and format.
         st.settings.snip_text = true;
         st.settings.pick_colour = true;
+        // For About's Get it.
+        st.store.update_latest = Some("99.0.0".into());
         // For Aurora's swatches and sliders.
         st.settings.theme = Theme::Aurora;
         st.settings.aurora_colour = AuroraColour::Custom;
@@ -2577,6 +2652,8 @@ mod tests {
                 match it.key {
                     // Start with Windows waits for its reading; the buttons open things.
                     Key::Autostart => assert!(st.cmds.is_empty()),
+                    Key::UpdateNow => assert!(st.cmds.contains(&Command::CheckUpdate)),
+                    Key::UpdateGet => assert!(opens),
                     Key::SettingsFile | Key::DataFolder | Key::ReleaseNotes | Key::LyricsCredit => assert!(opens, "{:?}", it.key),
                     Key::NotifyAccess => assert!(st.cmds.iter().any(|c| matches!(c, Command::Notify(_)))),
                     Key::AutoLockApps => assert!(st.cmds.contains(&Command::PickLockApps)),

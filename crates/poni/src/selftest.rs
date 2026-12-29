@@ -290,6 +290,7 @@ fn seed_prayer(st: &mut AppState, scene: Scene, until: f64) {
             | Scene::IqomahMusic
             | Scene::IqomahMessage
             | Scene::CountdownMusic
+            | Scene::LyricTimerCountdown
             | Scene::AdzanMusic
             | Scene::PrayerLong
             | Scene::PrayerPickerPoint
@@ -542,9 +543,34 @@ enum Scene {
     AdzanMusic,
     VolumeMusic,
     CapsTimer,
-    /// A browser's tab playing a song whose lyrics were found, set to show
-    /// the title only as a track starts: the compact one-row island, no line.
+    /// A browser's tab playing a song without synced lyrics, set to show the
+    /// title only as a track starts: the compact one-row island, no line.
     BrowserMusic,
+    /// A browser's tab playing a song with synced lyrics: it sings its line,
+    /// as any player's does.
+    BrowserLyric,
+    /// Halfway through an instrumental break: three dots, not the title, the
+    /// island as wide as the line that follows...
+    BreakDots,
+    /// ...and that line, just started: the same width.
+    BreakNext,
+    /// The same pair in a song with readings (two rows).
+    BreakDotsReading,
+    BreakNextReading,
+    /// Alarms ringing: the free timer's end, an event, a task, and one
+    /// over music.
+    AlarmTimer,
+    AlarmEvent,
+    AlarmTask,
+    AlarmMusic,
+    /// A song that sings with a timer: the song whole, the timer a row under
+    /// it. With a focus session; with readings; with the stopwatch past an
+    /// hour; with a volume pop-up, and a prayer's countdown, in the row's place.
+    LyricTimer,
+    LyricTimerReading,
+    LyricStopwatch,
+    LyricTimerVolume,
+    LyricTimerCountdown,
     /// Prayer times: the countdown's longest words, "Maghrib in 11:59",
     /// whole in a pill a little wider.
     PrayerLong,
@@ -658,7 +684,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 112] = [
+const SCENES: [Scene; 126] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -809,6 +835,24 @@ const SCENES: [Scene; 112] = [
     Scene::ScreenDay,
     Scene::ScreenWeek,
     Scene::ScreenScrolled,
+    // A browser's song with synced lyrics, sung on the closed island.
+    Scene::BrowserLyric,
+    // A break in the middle of a song, then the line after it (each pair in
+    // this order: the second compares its width with the first's).
+    Scene::BreakDots,
+    Scene::BreakNext,
+    Scene::BreakDotsReading,
+    Scene::BreakNextReading,
+    Scene::AlarmTimer,
+    Scene::AlarmEvent,
+    Scene::AlarmTask,
+    Scene::AlarmMusic,
+    // A timer under a song that sings.
+    Scene::LyricTimer,
+    Scene::LyricTimerReading,
+    Scene::LyricStopwatch,
+    Scene::LyricTimerVolume,
+    Scene::LyricTimerCountdown,
 ];
 
 /// Aurora runs only, after [`SCENES`]: the colour of a day, a custom one and a
@@ -920,6 +964,20 @@ impl Scene {
             Scene::VolumeMusic => "volume-over-music".into(),
             Scene::CapsTimer => "caps-over-timer".into(),
             Scene::BrowserMusic => "media-browser-compact".into(),
+            Scene::BrowserLyric => "media-browser-lyric".into(),
+            Scene::BreakDots => "media-break-dots".into(),
+            Scene::BreakNext => "media-break-next".into(),
+            Scene::BreakDotsReading => "media-break-dots-reading".into(),
+            Scene::BreakNextReading => "media-break-next-reading".into(),
+            Scene::AlarmTimer => "alarm-timer".into(),
+            Scene::AlarmEvent => "alarm-event".into(),
+            Scene::AlarmTask => "alarm-task".into(),
+            Scene::AlarmMusic => "alarm-over-music".into(),
+            Scene::LyricTimer => "media-lyric-timer".into(),
+            Scene::LyricTimerReading => "media-lyric-timer-reading".into(),
+            Scene::LyricStopwatch => "media-lyric-stopwatch".into(),
+            Scene::LyricTimerVolume => "volume-over-lyric-timer".into(),
+            Scene::LyricTimerCountdown => "prayer-countdown-lyric-timer".into(),
             Scene::AuroraDaily => "aurora-daily".into(),
             Scene::AuroraCustom => "aurora-custom".into(),
             Scene::AuroraCustomPage => "page-aurora-custom".into(),
@@ -971,7 +1029,7 @@ impl Scene {
     }
 
     fn media_playing(self) -> bool {
-        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic | Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot | Scene::KaraokeClosed | Scene::StopwatchMusic | Scene::TimerHourMusic) || self.expanded()
+        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic | Scene::BrowserLyric | Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot | Scene::KaraokeClosed | Scene::StopwatchMusic | Scene::TimerHourMusic | Scene::BreakDots | Scene::BreakNext | Scene::BreakDotsReading | Scene::BreakNextReading | Scene::AlarmMusic | Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricStopwatch | Scene::LyricTimerVolume | Scene::LyricTimerCountdown) || self.expanded()
     }
 
     /// The island is off the middle of the screen.
@@ -990,7 +1048,7 @@ impl Scene {
     }
 
     fn timer_running(self) -> bool {
-        matches!(self, Scene::Timer | Scene::MediaTimer | Scene::CapsTimer | Scene::BothClocks) || self.expanded()
+        matches!(self, Scene::Timer | Scene::MediaTimer | Scene::CapsTimer | Scene::BothClocks | Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricTimerVolume | Scene::LyricTimerCountdown) || self.expanded()
     }
 }
 
@@ -1415,6 +1473,8 @@ pub struct SelfTest {
     track_key: String,
     /// Where the media-lyric scene holds the song: inside a sung line.
     lyric_pos: f64,
+    /// How wide the island was in the last break scene.
+    break_w: f32,
     states: Vec<StateReport>,
     checks: Vec<Check>,
     writes: Vec<(String, JoinHandle<Vec<String>>)>,
@@ -1514,6 +1574,7 @@ impl SelfTest {
             lyrics: LyricsState { track_key: track_key.clone(), ..Default::default() },
             track_key,
             lyric_pos: TRACK_POS_S,
+            break_w: 0.0,
             states: Vec::new(),
             checks: Vec::new(),
             writes: Vec::new(),
@@ -1562,6 +1623,10 @@ impl SelfTest {
         st.settings.hud_volume = true;
         st.settings.hud_power = true;
         st.settings.hud_bluetooth = true;
+        // The defaults new installs got later are pinned to the old ones, so
+        // the pictures and checks stay comparable (idle_battery is set per scene).
+        st.settings.expanded_width = 620.0;
+        st.settings.make_way = false;
         st.accent = palette::BLUE;
         st.pinned = false;
         st.volume = VolumeState { level: 0.64, muted: false, known: true };
@@ -1864,6 +1929,9 @@ impl SelfTest {
                 // of Island, or scrolled down to its end.)
                 let mut list: Vec<_> = crate::settings_window::sections(&app.st).into_iter().map(|s| (s, false, "")).collect();
                 list.extend([(crate::settings_window::Section::General, true, ""), (crate::settings_window::Section::Appearance, true, "")]);
+                // General scrolled to Alarm; About with a newer release known.
+                list.push((crate::settings_window::Section::General, false, "-alarm"));
+                list.push((crate::settings_window::Section::About, false, "-update"));
                 // Prayer times has a section only while its add-on is on: as it is then.
                 let prayer = crate::settings_window::Section::Prayer;
                 if !list.contains(&(prayer, false, "")) {
@@ -1879,11 +1947,19 @@ impl SelfTest {
                 match list.get(k) {
                     Some(&(section, light, custom)) => {
                         let colour_was = app.st.settings.aurora_colour;
-                        if !custom.is_empty() {
+                        if custom.starts_with("-aurora") {
                             app.st.settings.aurora_colour = AuroraColour::Custom;
                         }
                         if custom == "-aurora-sliders" {
                             app.selftest_settings_wheel(-5.0);
+                        }
+                        if custom == "-update" {
+                            app.st.store.update_latest = Some("9.9.9".into());
+                        }
+                        if custom == "-alarm" {
+                            // On the section first: a wheel turns what shows.
+                            app.selftest_settings_shot(section, light);
+                            app.selftest_settings_wheel(-10.0);
                         }
                         let prayer_was = (app.st.addons.get(PRAYER_TIMES.id).cloned(), app.st.prayer.places.clone());
                         if section == prayer {
@@ -1892,6 +1968,7 @@ impl SelfTest {
                         }
                         let (w, h, px) = app.selftest_settings_shot(section, light);
                         app.st.settings.aurora_colour = colour_was;
+                        app.st.store.update_latest = None;
                         if section == prayer {
                             match prayer_was.0 {
                                 Some(a) => app.st.addons.insert(PRAYER_TIMES.id, a),
@@ -2443,8 +2520,8 @@ impl SelfTest {
         // A new song's title shows for its few seconds (held here).
         st.ui.peek_until = if scene == Scene::AsidePeek { now + 30.0 } else { 0.0 };
         // A song without lyrics shows its title all along (the default),
-        // except in the browser scene: only as a new track starts.
-        st.settings.song_title_stays = scene != Scene::BrowserMusic;
+        // except in the browser scenes: only as a new track starts.
+        st.settings.song_title_stays = !matches!(scene, Scene::BrowserMusic | Scene::BrowserLyric);
         // The lyrics held three lines ahead (the hold runs from now on each step).
         st.ui.lyric_browse = if scene == Scene::LyricsBrowse { 3.0 } else { 0.0 };
         st.ui.lyric_browse_at = now;
@@ -2480,9 +2557,14 @@ impl SelfTest {
         }
 
         if scene.media_playing() {
-            let pos = if matches!(scene, Scene::MediaLyric | Scene::AsideLyric | Scene::PrayerOk | Scene::MessageOverMusic | Scene::BrowserMusic) { self.lyric_pos } else { TRACK_POS_S };
-            let karaoke = matches!(scene, Scene::KaraokeClosed | Scene::KaraokePage);
+            let pos = if matches!(scene, Scene::MediaLyric | Scene::AsideLyric | Scene::PrayerOk | Scene::MessageOverMusic | Scene::BrowserMusic | Scene::BrowserLyric | Scene::LyricTimer | Scene::LyricStopwatch | Scene::LyricTimerVolume | Scene::LyricTimerCountdown) { self.lyric_pos } else { TRACK_POS_S };
+            let karaoke = matches!(scene, Scene::KaraokeClosed | Scene::KaraokePage | Scene::LyricTimerReading);
             let pos = if karaoke { KARAOKE_POS_S } else { pos };
+            let pos = match scene {
+                Scene::BreakDots | Scene::BreakDotsReading => BREAK_POS_S,
+                Scene::BreakNext | Scene::BreakNextReading => BREAK_NEXT_POS_S,
+                _ => pos,
+            };
             let timeline = Timeline::new(pos, TRACK_LEN_S, now, true);
             match st.media.as_mut() {
                 Some(m) if m.track_key == self.track_key => m.timeline = timeline,
@@ -2490,7 +2572,7 @@ impl SelfTest {
             }
             // The same song, from Brave in the browser scene.
             if let Some(m) = st.media.as_mut() {
-                let (id, name) = if scene == Scene::BrowserMusic { ("Brave", "Brave") } else { ("Spotify.exe", "Spotify") };
+                let (id, name) = if matches!(scene, Scene::BrowserMusic | Scene::BrowserLyric) { ("Brave", "Brave") } else { ("Spotify.exe", "Spotify") };
                 m.app_id = id.into();
                 m.app_name = name.into();
             }
@@ -2499,6 +2581,16 @@ impl SelfTest {
             }
             if karaoke {
                 st.lyrics = karaoke_lyrics(&self.track_key);
+            }
+            match scene {
+                Scene::BreakDots | Scene::BreakNext => st.lyrics = break_lyrics(&self.track_key, false),
+                Scene::BreakDotsReading | Scene::BreakNextReading => st.lyrics = break_lyrics(&self.track_key, true),
+                _ => {}
+            }
+            // The compact browser scene's song has no synced lyrics, nor do
+            // the songs of the small pill with a timer.
+            if matches!(scene, Scene::BrowserMusic | Scene::MediaTimer | Scene::StopwatchMusic | Scene::TimerHourMusic) {
+                st.lyrics = LyricsState { track_key: self.track_key.clone(), status: LyricsStatus::NotFound, ..Default::default() };
             }
         } else {
             st.media = None;
@@ -2518,7 +2610,7 @@ impl SelfTest {
 
         let until = now + 30.0;
         st.hud = match scene {
-            Scene::VolumeHud | Scene::AsideHud | Scene::VolumeMusic | Scene::VolumeMusicDot | Scene::VolumeDots => Some(Hud { kind: HudKind::Volume { level: 0.64, muted: false }, until }),
+            Scene::VolumeHud | Scene::AsideHud | Scene::VolumeMusic | Scene::VolumeMusicDot | Scene::VolumeDots | Scene::LyricTimerVolume => Some(Hud { kind: HudKind::Volume { level: 0.64, muted: false }, until }),
             Scene::ChargingHud => Some(Hud { kind: HudKind::Charging { percent: 76, plugged: true }, until }),
             Scene::BluetoothHud => {
                 Some(Hud { kind: HudKind::Bluetooth { name: "Sound Buds".into(), connected: true, battery: Some(80), audio: true }, until })
@@ -2613,6 +2705,17 @@ impl SelfTest {
             st.lyrics.wants_ja_readings = self.lyrics.wants_ja_readings || matches!(scene, Scene::JaOffer | Scene::JaGetting);
         }
         seed_prayer(st, scene, until);
+        // An alarm ringing (no sound here): the real queue and notice.
+        st.alarm_clear();
+        // On, so it rings (the self-test plays nothing); off for every other scene.
+        st.settings.sounds = matches!(scene, Scene::AlarmTimer | Scene::AlarmEvent | Scene::AlarmTask | Scene::AlarmMusic);
+        match scene {
+            Scene::AlarmTimer => st.ring(Icon::Timer, palette::ORANGE, "Timer done", "25 min", PageKind::Focus, InlineAction::StopAlarm, None, 0),
+            Scene::AlarmEvent | Scene::AlarmMusic => st.ring(Icon::Calendar, st.accent, "Rapat mingguan tim desain", "In 10 min \u{b7} 09:00", PageKind::Today, InlineAction::StopAlarm, Some(InlineAction::Snooze), 1),
+            Scene::AlarmTask => st.ring(Icon::Calendar, st.accent, "Bayar kos", "Task \u{b7} Now \u{b7} 09:00", PageKind::Today, InlineAction::TaskDone(1), Some(InlineAction::Snooze), 1),
+            _ => {}
+        }
+        st.sync_alarm(false);
         // Diorama's picture has no words of its own to add, and Prayer times
         // would move its sun.
         if self.theme == Theme::Diorama && matches!(scene, Scene::IdleItems | Scene::IdleDots) {
@@ -2995,7 +3098,7 @@ impl SelfTest {
             let top = ((edge + 3.0) * scale).round() as i32;
             let [b, g, r, a] = frame.at(cx, top);
             // Where a prayer countdown's glow tints the island's edge.
-            let glows = matches!(scene, Scene::IqomahMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::PrayerCountdown | Scene::PrayerLong | Scene::PrayerIqomah | Scene::GlowDot | Scene::GlowMusicDots);
+            let glows = matches!(scene, Scene::IqomahMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::PrayerCountdown | Scene::PrayerLong | Scene::PrayerIqomah | Scene::GlowDot | Scene::GlowMusicDots | Scene::LyricTimerCountdown);
             if self.glass.is_some() {
                 // Glass shows what's under it, so no one ground colour: opaque is
                 // the rule, and smoked glass (no backdrop) lets the screen through.
@@ -3168,8 +3271,27 @@ impl SelfTest {
             let page = app.st.page;
             checks.push(check("page", page == want, format!("showing '{}', expected '{}'", page.key(), want.key())));
         }
-        if matches!(scene, Scene::MediaLyric | Scene::KaraokeClosed) {
+        if matches!(scene, Scene::MediaLyric | Scene::KaraokeClosed | Scene::BrowserLyric | Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricStopwatch) {
             checks.push(lyric_line_check(&app.st));
+        }
+        if matches!(scene, Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricStopwatch | Scene::LyricTimerVolume | Scene::LyricTimerCountdown) {
+            // The song whole on top, one row under it, inside the island.
+            use crate::activities::Activity;
+            let (mode, _) = app.selftest_mode();
+            let body = app.island_body();
+            let want = match scene {
+                Scene::LyricTimerVolume => Mode::Hud(crate::activities::HudTag::Volume),
+                Scene::LyricTimerCountdown => Mode::Activity(Activity::Prayer),
+                _ => Mode::Activity(Activity::LyricsTimer),
+            };
+            let top = crate::activities::top_activity(&mode, &app.st);
+            let song = crate::activities::geom(&Mode::Activity(Activity::Media), &app.st);
+            let row = crate::activities::last_row();
+            let under = row.is_some_and(|r| (r.y - body.y - song.h).abs() < 1.5 && (body.bottom() - r.bottom() - 8.0).abs() < 1.0 && (r.x - body.x - 8.0).abs() < 1.0 && (body.right() - r.right() - 8.0).abs() < 1.0);
+            // As wide as the song; a pop-up wider than that widens both.
+            let wide = if scene == Scene::LyricTimerVolume { body.w >= song.w - 1.0 } else { (body.w - song.w).abs() < 1.0 };
+            let ok = mode == want && top == Some(Activity::Media) && crate::pill::lyric::sings(&app.st) && under && wide;
+            checks.push(check("song-over-row", ok, format!("{mode:?} (want {want:?}), on top {top:?}, {:.0}x{:.0} DIP with the song {:.0}x{:.0}, the row {row:?}", body.w, body.h, song.w, song.h)));
         }
         if matches!(scene, Scene::KaraokeClosed | Scene::KaraokePage) {
             let lines = app.st.lyrics.lyrics.as_ref().map(|l| &l.lines[..]).unwrap_or_default();
@@ -3177,12 +3299,46 @@ impl SelfTest {
             let share = at.map_or(0.0, |i| poni_core::karaoke::sung(KARAOKE_POS_S, lines[i].time_s, lines.get(i + 1).map(|n| n.time_s), &lines[i].text));
             checks.push(check("karaoke-mid-line", app.st.settings.lyrics_karaoke && (0.2..0.8).contains(&share), format!("{share:.2} of the line sung")));
         }
+        if matches!(scene, Scene::AlarmTimer | Scene::AlarmEvent | Scene::AlarmTask | Scene::AlarmMusic) {
+            // The pills are whole inside the island and apart.
+            let body = app.island_body();
+            let act = app.selftest_hit_rect(wid("notice.act"));
+            let also = app.selftest_hit_rect(wid(crate::activities::NOTICE_ALSO_ID));
+            let inside = |r: Rect| r.x >= body.x - 0.5 && r.y >= body.y - 0.5 && r.right() <= body.right() + 0.5 && r.bottom() <= body.bottom() + 0.5;
+            let two = scene != Scene::AlarmTimer;
+            let ok = act.is_some_and(inside) && also.is_some() == two && also.zip(act).is_none_or(|(b, a)| inside(b) && b.right() <= a.x + 0.5);
+            checks.push(check("alarm-pills", ok && app.st.alarm.ringing(), format!("Stop/Done {act:?}, 10 min {also:?}, island {:.0}x{:.0} DIP", body.w, body.h)));
+            if scene == Scene::AlarmTimer {
+                let (stopped, turns) = app.selftest_alarm();
+                checks.push(check("alarm-hotkey-stops", stopped, "the lock shortcut stops a ringing alarm and leaves the lock"));
+                checks.push(check("alarm-silent-gives-way", turns, "a card has its time over a silent alarm, which comes back"));
+            }
+        }
+        if matches!(scene, Scene::BreakDots | Scene::BreakNext | Scene::BreakDotsReading | Scene::BreakNextReading) {
+            let body = app.island_body();
+            let in_break = matches!(scene, Scene::BreakDots | Scene::BreakDotsReading);
+            let (dots, lane) = (crate::pill::lyric::dots_shown(), crate::pill::media::shows_lane());
+            checks.push(check("break-shows", lane && dots == in_break, format!("dots {dots}, the lyric lane {lane} (else the title), want dots {in_break}")));
+            if in_break {
+                self.break_w = body.w;
+            } else {
+                let was = self.break_w;
+                checks.push(check("break-width", (body.w - was).abs() < 0.5, format!("{:.1} DIP wide with the line, {was:.1} in the break before it", body.w)));
+            }
+        }
         if scene == Scene::BrowserMusic {
-            // No line from a browser; the two-row themes rest in one short row.
+            // No synced lyrics: no line; the two-row themes rest in one short row.
             let body = app.island_body();
             let sings = crate::pill::lyric::sings(&app.st);
             let small = !crate::smoke::two_rows(&app.st) || (body.w <= 160.0 && body.h <= 40.5);
             checks.push(check("browser-compact", !sings && small, format!("sings {sings}, {:.0}x{:.0} DIP", body.w, body.h)));
+        }
+        if scene == Scene::BrowserLyric {
+            // The line sung from a browser; the two-row themes grow for it.
+            let body = app.island_body();
+            let sings = crate::pill::lyric::sings(&app.st);
+            let tall = !crate::smoke::two_rows(&app.st) || body.h >= 59.5;
+            checks.push(check("browser-sings", sings && tall, format!("sings {sings}, {:.0}x{:.0} DIP", body.w, body.h)));
         }
         if matches!(scene, Scene::LyricsOther | Scene::LyricsOtherLooking) {
             // Its button by the credit; none while it looks.
@@ -3582,6 +3738,33 @@ impl SelfTest {
 /// Where the karaoke scenes hold the song: halfway through the line at 60 s.
 const KARAOKE_POS_S: f64 = 62.6;
 
+/// Where the break scenes hold the song: halfway through the break of
+/// [`break_lyrics`], and just into the line after it.
+const BREAK_POS_S: f64 = 65.0;
+const BREAK_NEXT_POS_S: f64 = 81.0;
+
+/// Original placeholder lines around a 30 s instrumental break, the one after
+/// it long; `reading`: Japanese ones with readings written by hand.
+fn break_lyrics(track_key: &str, reading: bool) -> LyricsState {
+    let lyrics = parse_lrc(if reading {
+        "[00:40.00]紙の舟よ\n[00:50.00]\n[01:20.00]灰色の海をこえて湾の向こうへ\n[01:40.00]光\n"
+    } else {
+        "[00:40.00]Paper lanterns\n[00:50.00]\n[01:20.00]And all the harbour lights are waiting for the morning\n[01:40.00]Home\n"
+    });
+    let pieces = |parts: &[(&str, &str)]| parts.iter().map(|(text, roman)| poni_core::romanize::Ruby { text: (*text).into(), roman: (*roman).into() }).collect::<Vec<_>>();
+    let ruby = if reading {
+        vec![
+            pieces(&[("紙の", "kami no"), ("舟よ", "fune yo")]),
+            Vec::new(),
+            pieces(&[("灰色の", "haiiro no"), ("海を", "umi wo"), ("こえて", "koete"), ("湾の", "wan no"), ("向こうへ", "mukou e")]),
+            pieces(&[("光", "hikari")]),
+        ]
+    } else {
+        Vec::new()
+    };
+    LyricsState { track_key: track_key.to_string(), status: LyricsStatus::Found, lyrics: Some(lyrics), source: "Sample".into(), ruby, content: if reading { 4 } else { 3 }, ..Default::default() }
+}
+
 /// The Japanese sample with readings written by hand, so the karaoke scenes
 /// show them on any PC.
 fn karaoke_lyrics(track_key: &str) -> LyricsState {
@@ -3628,7 +3811,7 @@ fn seed_clocks(st: &mut AppState, scene: Scene, now: f64) {
         Scene::TimerHour | Scene::TimerHourMusic => Some((1439, 82_000.5)),
         _ => None,
     };
-    if matches!(scene, Scene::TimerIdle | Scene::StopwatchIdle | Scene::StopwatchPage | Scene::StopwatchClosed | Scene::StopwatchPaused | Scene::StopwatchMusic) {
+    if matches!(scene, Scene::TimerIdle | Scene::StopwatchIdle | Scene::StopwatchPage | Scene::StopwatchClosed | Scene::StopwatchPaused | Scene::StopwatchMusic | Scene::LyricStopwatch) {
         st.pomodoro.run = RunState::Idle;
     }
     if let Some((min, left)) = timer {
@@ -3638,7 +3821,7 @@ fn seed_clocks(st: &mut AppState, scene: Scene, now: f64) {
     }
     // How long the stopwatch has counted.
     let counted = match scene {
-        Scene::StopwatchPage | Scene::StopwatchPaused => Some(3725.5),
+        Scene::StopwatchPage | Scene::StopwatchPaused | Scene::LyricStopwatch => Some(3725.5),
         Scene::StopwatchClosed | Scene::StopwatchMusic | Scene::BothClocks => Some(754.5),
         _ => None,
     };
@@ -4115,10 +4298,10 @@ fn ring_checks(frame: &Frame, app: &App, scene: Scene, body: Rect, scale: f32, g
         // An open page keeps the song's ring, if a song is on.
         _ if scene.expanded() && app.st.media.as_ref().is_some_and(|m| m.is_playing()) => Some(("Song", None)),
         _ if scene.expanded() => Some(("Nothing", Some(0.0))),
-        Scene::Media | Scene::MediaTimer | Scene::MessageOverMusic | Scene::CountdownMusic | Scene::IqomahMusic | Scene::StopwatchMusic | Scene::TimerHourMusic => Some(("Song", None)),
+        Scene::Media | Scene::MediaTimer | Scene::MessageOverMusic | Scene::CountdownMusic | Scene::IqomahMusic | Scene::StopwatchMusic | Scene::TimerHourMusic | Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricStopwatch | Scene::LyricTimerCountdown => Some(("Song", None)),
         Scene::Timer | Scene::CapsTimer | Scene::BothClocks => Some(("Timer", Some(timer))),
         Scene::StopwatchClosed | Scene::StopwatchPaused => Some(("Nothing", Some(0.0))),
-        Scene::VolumeHud | Scene::VolumeMusic => Some(("Volume", Some(0.64))),
+        Scene::VolumeHud | Scene::VolumeMusic | Scene::LyricTimerVolume => Some(("Volume", Some(0.64))),
         Scene::ChargingHud => Some(("Power", Some(0.76))),
         Scene::LowBatteryHud => Some(("Power", Some(f32::from(LOW_BATTERY) / 100.0))),
         Scene::PrayerCountdown | Scene::PrayerIqomah => Some(("Countdown", None)),

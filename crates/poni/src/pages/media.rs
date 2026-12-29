@@ -1246,7 +1246,7 @@ fn draw_synced(
                     l.line_progress(row.r - off, t)
                 }
             });
-            let breathe = if current && ctx.live { 1.0 + 0.12 * (ctx.now * 3.4).sin() as f32 } else { 1.0 };
+            let breathe = if current && ctx.live { dots_breathe(ctx.now) } else { 1.0 };
             // The dots shrink away as the gap folds.
             draw_dots(ui, vp.x, cy, row.size * row.open, alpha, lit, breathe);
         } else {
@@ -1287,20 +1287,33 @@ fn draw_synced(
 }
 
 fn dots_width(size: f32) -> f32 {
-    28.0 * size / LYRIC_MAX
+    DOTS_W * size / LYRIC_MAX
 }
 
 fn draw_dots(ui: &mut Ui, x: f32, cy: f32, size: f32, alpha: f32, lit: Option<f32>, breathe: f32) {
-    let k = size / LYRIC_MAX;
-    let r = 3.0 * k * breathe;
-    let step = 11.0 * k;
+    gap_dots(x, cy, size / LYRIC_MAX, lit, breathe, |at, r, full| ui.c.fill_circle(at, r, Color::white(alpha * lerp(DOT_UNLIT, 1.0, full))));
+}
+
+/// How opaque a gap's dot is before the break reaches it.
+pub(crate) const DOT_UNLIT: f32 = 0.35;
+/// The three dots' width at their full size (the closed island's, too).
+pub(crate) const DOTS_W: f32 = 28.0;
+
+/// A gap's three dots from `x`, `k` times their full size, filling one after
+/// another as the gap passes (`lit` 0..1; `None`: all full). `dot` paints
+/// one: its centre, radius and how full it is (0..1). Shared with the closed
+/// island (`pill::lyric`).
+pub(crate) fn gap_dots(x: f32, cy: f32, k: f32, lit: Option<f32>, breathe: f32, mut dot: impl FnMut(Point, f32, f32)) {
+    let (r, step) = (3.0 * k * breathe, 11.0 * k);
     for j in 0..3 {
-        let a = match lit {
-            Some(p) => alpha * lerp(0.35, 1.0, (p * 3.0 - j as f32).clamp(0.0, 1.0)),
-            None => alpha,
-        };
-        ui.c.fill_circle(Point::new(x + 3.0 * k + j as f32 * step, cy), r, Color::white(a));
+        let full = lit.map_or(1.0, |p| (p * 3.0 - j as f32).clamp(0.0, 1.0));
+        dot(Point::new(x + 3.0 * k + j as f32 * step, cy), r, full);
     }
+}
+
+/// How the current gap's dots breathe at `now`.
+pub(crate) fn dots_breathe(now: f64) -> f32 {
+    1.0 + 0.12 * (now * 3.4).sin() as f32
 }
 
 /// Unsynced lyrics: a static excerpt that scrolls with the mouse wheel.

@@ -23,6 +23,27 @@ impl App {
         }
     }
 
+    /// Self-test, on a ringing alarm: the lock shortcut stops it and leaves
+    /// the lock; a silent one then lets a card have its time and comes back.
+    pub fn selftest_alarm(&mut self) -> (bool, bool) {
+        use crate::{icons::Icon, state::InlineAction};
+        let locked = self.locked();
+        self.on_lock_hotkey();
+        let stopped = self.st.alarm.is_empty() && self.st.notice.is_none() && self.alarm_heard.is_none() && self.locked() == locked;
+        self.st.ring(Icon::Timer, self.st.accent, "Timer done", "25 min", PageKind::Focus, InlineAction::StopAlarm, None, 0);
+        self.sync_alarm();
+        self.st.alarm.time_out();
+        self.st.notify(Icon::Coffee, self.st.accent, "Card", "", 6.0, None);
+        self.sync_alarm();
+        let card = self.st.notice.as_ref().is_some_and(|n| n.title == "Card");
+        self.st.notice = None;
+        self.sync_alarm();
+        let back = self.st.alarm_shows();
+        self.st.alarm_clear();
+        self.sync_alarm();
+        (stopped, card && back)
+    }
+
     /// Self-test: whether the island is open.
     pub fn selftest_expanded(&self) -> bool {
         self.expanded
@@ -245,6 +266,11 @@ impl App {
     /// The middle of a widget drawn in the last frame, found by its id.
     pub fn selftest_hit_center(&self, id: crate::ui::WidgetId) -> Option<Point> {
         self.hits.iter().find(|h| h.id == id).map(|h| h.rect.center())
+    }
+
+    /// Self-test: where the widget `id` was last drawn.
+    pub fn selftest_hit_rect(&self, id: crate::ui::WidgetId) -> Option<poni_core::geom::Rect> {
+        self.hits.iter().find(|h| h.id == id).map(|h| h.rect)
     }
 
     pub fn selftest_click(&mut self, p: Point) {

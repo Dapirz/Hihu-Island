@@ -24,6 +24,10 @@ impl App {
         // Clicking a notice jumps to its page (a new version's
         // may be waiting under a volume change).
         let shown = self.mode == Mode::Notice;
+        // An alarm clicked is dealt with.
+        if shown {
+            self.st.alarm_dismiss();
+        }
         // Another app's notification opens that app instead.
         let mut opened = false;
         if let Some(n) = self.st.notice.take_if(|_| shown) {
@@ -137,6 +141,7 @@ impl App {
                         self.hovering = false;
                         self.input.mouse = None;
                         self.cancel_hover();
+                        self.st.alarm_pointer(false);
                         self.pointer_left();
                         self.request_frame();
                     }
@@ -160,6 +165,9 @@ impl App {
                 }
                 self.input.mouse = Some(p);
                 self.sync_ping_graph(Some(p));
+                if self.mode == Mode::Notice {
+                    self.st.alarm_pointer(true);
+                }
                 if !self.hovering {
                     self.hovering = true;
                     self.collapse_due = false;
@@ -168,7 +176,7 @@ impl App {
                         let _ = TrackMouseEvent(&mut tme);
                         let _ = KillTimer(self.hwnd, TIMER_COLLAPSE);
                     }
-                    if !self.expanded && clock::mono() - self.left_at < REOPEN_S {
+                    if !self.expanded && clock::mono() - self.left_at < REOPEN_S && !self.st.alarm.ringing() {
                         // Back onto the island while it is still closing.
                         self.expand();
                     } else if !self.expanded {
@@ -189,6 +197,7 @@ impl App {
                 self.input.mouse = None;
                 self.sync_ping_graph(None);
                 self.cancel_hover();
+                self.st.alarm_pointer(false);
                 self.pointer_left();
                 self.request_frame();
                 Some(LRESULT(0))
@@ -233,6 +242,13 @@ impl App {
                         self.input.pressed_id = None;
                         pill::diorama::grab(&self.st, p.x);
                         self.cancel_hover();
+                    } else if self.locked() {
+                        // Locked, only a ringing alarm takes the mouse: a
+                        // click on it stops it, and the island stays shut.
+                        if self.input.pressed_id == Some(wid("notice")) {
+                            self.stop_ringing_alarm();
+                        }
+                        self.input.pressed_id = None;
                     } else {
                         // Opens when the button comes up (`open_from_press`),
                         // unless the pointer moves sideways first: then it
@@ -493,8 +509,9 @@ impl App {
 
     /// Where the window takes the mouse now (see [`hit_mask_for`]).
     pub(super) fn hit_mask(&self) -> HitMask {
-        // Locked: nothing on the closed island takes the pointer.
-        if self.locked() && !self.expanded {
+        // Locked: nothing on the closed island takes the pointer, but a
+        // ringing alarm's notice.
+        if self.locked() && !self.expanded && !(self.mode == Mode::Notice && self.st.alarm.ringing()) {
             return HitMask { rect: None, notch: None, pill: None };
         }
         hit_mask_for(&self.island, self.cx, self.expanded, self.rests_hidden())

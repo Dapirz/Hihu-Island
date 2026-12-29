@@ -545,7 +545,7 @@ mod tests {
     use poni_core::store::Store;
 
     fn state(hour: u8, minute: u8) -> AppState {
-        let mut st = AppState::new(Settings { theme: Theme::Diorama, ..Settings::default() }, Store::default());
+        let mut st = AppState::new(Settings { theme: Theme::Diorama, idle_battery: poni_core::settings::IdleBattery::On, ..Settings::default() }, Store::default());
         st.local = LocalDateTime { year: 2026, month: 11, day: 10, hour, minute, second: 30 };
         st.power = PowerState { has_battery: false, percent: 100, charging: false, on_ac: true, saver: false };
         st

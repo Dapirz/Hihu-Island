@@ -165,10 +165,8 @@ fn worker_main(shared: Arc<Shared>, sink: EventSink, dir: PathBuf) {
                                 Err(e) => crate::pwarn!("add-ons: no HTTP client ({e})"),
                             }
                         }
-                        match &client {
-                            Some(c) => ensure(&shared, c, &sink, &dir, addon, h == Have::Unknown, backoff),
-                            None => wait_retry(&sink, addon, backoff, "no HTTP client"),
-                        }
+                        // Without one, files the installer brought still do.
+                        ensure(&shared, client.as_ref(), &sink, &dir, addon, h == Have::Unknown, backoff)
                     }
                 }
             };
@@ -262,7 +260,7 @@ fn save_stamp(folder: &Path, stamp: &str, lines: &mut [String]) -> String {
 /// Make every file of `addon` present: check the ones on disk, download the
 /// rest. Reports `Checking`, `Downloading`, `Waiting`, `Ready` or `Failed`,
 /// or `Unpinned` for one this build can't get.
-fn ensure(shared: &Shared, client: &Client, sink: &EventSink, dir: &Path, addon: &'static Addon, first: bool, backoff: Duration) -> Have {
+fn ensure(shared: &Shared, client: Option<&Client>, sink: &EventSink, dir: &Path, addon: &'static Addon, first: bool, backoff: Duration) -> Have {
     // A build made while one of its files is a placeholder: nothing it could
     // check, so nothing is fetched, however the switch came on (the Add-ons
     // page keeps it off). Off and on again gets the same answer.
@@ -290,12 +288,26 @@ fn ensure(shared: &Shared, client: &Client, sink: &EventSink, dir: &Path, addon:
         }
         sink.send(AppEvent::Addon { id: addon.id, status: Status::Downloading { done, total } });
     }
+    let bundle = bundle_dir();
     for file in missing {
         // Switched off meanwhile: stop here (the caller deletes the files).
         let wants = shared.lock().want.get(addon.id).copied().unwrap_or(false);
         if !wants {
             return Have::Unknown;
         }
+        // The installer's copy beside the exe, when it is this very file.
+        if let Some(bytes) = bundled(bundle.as_deref(), addon, file) {
+            if let Err(e) = save(&folder, file, &bytes, &mut lines) {
+                crate::pwarn!("add-ons: {}: {e}", addon.id);
+                sink.send(AppEvent::Addon { id: addon.id, status: Status::Failed });
+                return Have::Failed;
+            }
+            done += file.size;
+            crate::pinfo!("add-ons: {}: {} copied from beside the app", addon.id, file.name);
+            sink.send(AppEvent::Addon { id: addon.id, status: Status::Downloading { done, total } });
+            continue;
+        }
+        let Some(client) = client else { return wait_retry(sink, addon, backoff, "no HTTP client") };
         let base = done;
         let id = addon.id;
         let started = Instant::now();
@@ -326,22 +338,8 @@ fn ensure(shared: &Shared, client: &Client, sink: &EventSink, dir: &Path, addon:
         };
         match got {
             Ok((200, bytes)) if file.matches(&bytes) => {
-                let path = folder.join(file.name);
-                let part = folder.join(format!("{}.part", file.name));
-                // On disk before it takes the file's name: a power cut right
-                // after can't leave a named file with nothing in it.
-                let saved = write_synced(&part, &bytes).and_then(|_| fs::rename(&part, &path));
-                if let Err(e) = saved {
-                    let _ = fs::remove_file(&part);
-                    crate::pwarn!("add-ons: {}: could not save {} ({e})", addon.id, file.name);
-                    sink.send(AppEvent::Addon { id: addon.id, status: Status::Failed });
-                    return Have::Failed;
-                }
-                // Checked once more as saved (just written, so from the
-                // system's cache): the stamp only vouches for a file on disk
-                // that was read in full.
-                if !present(&path, file, "", &mut lines) {
-                    crate::pwarn!("add-ons: {}: {} isn't the same once saved", addon.id, file.name);
+                if let Err(e) = save(&folder, file, &bytes, &mut lines) {
+                    crate::pwarn!("add-ons: {}: {e}", addon.id);
                     sink.send(AppEvent::Addon { id: addon.id, status: Status::Failed });
                     return Have::Failed;
                 }
@@ -373,6 +371,39 @@ fn ensure(shared: &Shared, client: &Client, sink: &EventSink, dir: &Path, addon:
     crate::pinfo!("add-ons: {}: ready", addon.id);
     sink.send(AppEvent::Addon { id: addon.id, status: Status::Ready });
     Have::Complete
+}
+
+/// Where the installer puts add-on files: `addons` beside the running exe,
+/// a folder for each `tag`. Only ever read.
+fn bundle_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("addons"))
+}
+
+/// `file` of `addon` from the bundled folder, if it is there with the right
+/// size and SHA-256.
+fn bundled(bundle: Option<&Path>, addon: &Addon, file: &AddonFile) -> Option<Vec<u8>> {
+    let path = bundle?.join(addon.tag).join(file.name);
+    // The size first: a wrong one isn't read at all.
+    fs::metadata(&path).ok().filter(|m| m.len() == file.size)?;
+    fs::read(path).ok().filter(|bytes| file.matches(bytes))
+}
+
+/// Checked `bytes` become `file` in `folder`, its stamp line in `lines`.
+fn save(folder: &Path, file: &AddonFile, bytes: &[u8], lines: &mut Vec<String>) -> Result<(), String> {
+    let path = folder.join(file.name);
+    let part = folder.join(format!("{}.part", file.name));
+    // On disk before it takes the file's name: a power cut right after can't
+    // leave a named file with nothing in it.
+    if let Err(e) = write_synced(&part, bytes).and_then(|_| fs::rename(&part, &path)) {
+        let _ = fs::remove_file(&part);
+        return Err(format!("could not save {} ({e})", file.name));
+    }
+    // Checked once more as saved (just written, so from the system's cache):
+    // the stamp only vouches for a file on disk that was read in full.
+    if !present(&path, file, "", lines) {
+        return Err(format!("{} isn't the same once saved", file.name));
+    }
+    Ok(())
 }
 
 /// What an address answered, for the log: "HTTP 404, 9 bytes" or the error.
@@ -473,6 +504,33 @@ fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use poni_core::addons::JAPANESE_READINGS;
+
+    #[test]
+    fn a_bundled_file_is_used_only_when_it_is_the_very_file() {
+        let addon = &JAPANESE_READINGS;
+        let file = addon.files[1];
+        let bytes: &[u8] = include_bytes!("../../../../addons/ja/NOTICE.txt");
+        let root = std::env::temp_dir().join(format!("hihu-bundle-{}", std::process::id()));
+        let (bundle, folder) = (root.join("addons"), root.join("data"));
+        fs::create_dir_all(bundle.join(addon.tag)).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(bundled(Some(&bundle), addon, &file), None, "nothing bundled");
+        fs::write(bundle.join(addon.tag).join(file.name), bytes).unwrap();
+        let got = bundled(Some(&bundle), addon, &file).expect("the good copy");
+        let mut lines = Vec::new();
+        save(&folder, &file, &got, &mut lines).unwrap();
+        assert_eq!(fs::read(folder.join(file.name)).unwrap(), bytes);
+        assert_eq!(lines.len(), 1, "stamped as a download is");
+        // One byte off, or cut short: left alone.
+        let mut damaged = bytes.to_vec();
+        damaged[0] ^= 1;
+        fs::write(bundle.join(addon.tag).join(file.name), &damaged).unwrap();
+        assert_eq!(bundled(Some(&bundle), addon, &file), None);
+        fs::write(bundle.join(addon.tag).join(file.name), &bytes[1..]).unwrap();
+        assert_eq!(bundled(Some(&bundle), addon, &file), None);
+        assert_eq!(bundled(None, addon, &file), None);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_big_file_gets_more_time() {
