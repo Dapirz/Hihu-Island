@@ -58,7 +58,7 @@ use crate::paths;
 use crate::png;
 use crate::state::{
     AppState, CityFile, Hud, HudKind, InlineAction, Locate, LyricsState, LyricsStatus, MediaSession, Notice, NoticeAction,
-    PowerState, PrayerState, VolumeState, ScreenView};
+    PowerState, PrayerState, VolumeState, ScreenOld, ScreenView};
 use crate::ui::wid;
 use poni_core::addons::{Status as AddonStatus, JAPANESE_READINGS, PRAYER_TIMES, SCRIPT_READER};
 use poni_core::notifications::NotificationSettings;
@@ -618,6 +618,12 @@ enum Scene {
     ScreenDay,
     ScreenWeek,
     ScreenScrolled,
+    /// ...with weeks of older days: this week against the last one, an
+    /// earlier week, a day of it, and one at the narrowest width.
+    ScreenCompare,
+    ScreenPastWeek,
+    ScreenPastDay,
+    ScreenNarrow,
     AuroraTeal,
 }
 
@@ -684,7 +690,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 126] = [
+const SCENES: [Scene; 130] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -835,6 +841,10 @@ const SCENES: [Scene; 126] = [
     Scene::ScreenDay,
     Scene::ScreenWeek,
     Scene::ScreenScrolled,
+    Scene::ScreenCompare,
+    Scene::ScreenPastWeek,
+    Scene::ScreenPastDay,
+    Scene::ScreenNarrow,
     // A browser's song with synced lyrics, sung on the closed island.
     Scene::BrowserLyric,
     // A break in the middle of a song, then the line after it (each pair in
@@ -988,6 +998,10 @@ impl Scene {
             Scene::ScreenDay => "page-screentime-day".into(),
             Scene::ScreenWeek => "page-screentime-week".into(),
             Scene::ScreenScrolled => "page-screentime-scrolled".into(),
+            Scene::ScreenCompare => "page-screentime-week-compare".into(),
+            Scene::ScreenPastWeek => "page-screentime-past-week".into(),
+            Scene::ScreenPastDay => "page-screentime-past-day".into(),
+            Scene::ScreenNarrow => "page-screentime-narrow".into(),
         }
     }
 
@@ -1014,6 +1028,7 @@ impl Scene {
             Scene::KaraokePage => Some(PageKind::Media),
             Scene::AuroraCustomPage | Scene::AuroraTealPage => Some(PageKind::Today),
             Scene::ScreenToday | Scene::ScreenDay | Scene::ScreenWeek | Scene::ScreenScrolled => Some(PageKind::Screentime),
+            Scene::ScreenCompare | Scene::ScreenPastWeek | Scene::ScreenPastDay | Scene::ScreenNarrow => Some(PageKind::Screentime),
             _ => None,
         }
     }
@@ -1808,6 +1823,7 @@ impl SelfTest {
 
         match self.phase {
             Phase::Motion => {
+                self.repeat_checks(app);
                 self.motion_checks(app);
                 self.phase = self.after_motion(clock::mono());
             }
@@ -1937,6 +1953,11 @@ impl SelfTest {
                 if !list.contains(&(prayer, false, "")) {
                     list.push((prayer, false, ""));
                 }
+                // As is Screen time's.
+                let screen = crate::settings_window::Section::ScreenTime;
+                if !list.contains(&(screen, false, "")) {
+                    list.push((screen, false, ""));
+                }
                 // Aurora: Island again with Custom picked, dark and light.
                 if self.theme == Theme::Aurora {
                     let island = crate::settings_window::Section::Island;
@@ -1966,7 +1987,17 @@ impl SelfTest {
                             app.st.addons.insert(PRAYER_TIMES.id, AddonStatus::Ready);
                             app.st.prayer.places.get_or_insert_with(|| std::sync::Arc::new(PlaceList::parse(SAMPLE_PLACES).expect("sample places")));
                         }
+                        let screen_was = app.st.addons.get(poni_core::addons::SCREEN_TIME.id).cloned();
+                        if section == screen {
+                            app.st.addons.insert(poni_core::addons::SCREEN_TIME.id, AddonStatus::Ready);
+                        }
                         let (w, h, px) = app.selftest_settings_shot(section, light);
+                        if section == screen {
+                            match screen_was {
+                                Some(a) => app.st.addons.insert(poni_core::addons::SCREEN_TIME.id, a),
+                                None => app.st.addons.remove(poni_core::addons::SCREEN_TIME.id),
+                            };
+                        }
                         app.st.settings.aurora_colour = colour_was;
                         app.st.store.update_latest = None;
                         if section == prayer {
@@ -2217,6 +2248,43 @@ impl SelfTest {
         } else {
             Phase::Finish { since: now }
         }
+    }
+
+    /// Two quick presses (the second a double-click's): Screen time's chevron
+    /// goes back two weeks, a button that doesn't repeat (Today's next month)
+    /// acts once.
+    fn repeat_checks(&mut self, app: &mut App) {
+        let twice = |app: &mut App, id: &'static str| {
+            // The island open and at rest, so the button is where it's drawn.
+            let t = Instant::now();
+            while t.elapsed().as_secs_f64() < 3.0 {
+                app.selftest_frame();
+                if app.selftest_settled() && !app.selftest_frames_wanted() && t.elapsed().as_millis() > 300 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+            let Some(at) = app.selftest_hit_center(wid(id)) else { return };
+            // The pointer over it: a release elsewhere would close the island.
+            app.selftest_hover(Some(at));
+            app.selftest_press(at);
+            app.selftest_frame();
+            app.selftest_press_again(at);
+            app.selftest_frame();
+            app.selftest_hover(None);
+        };
+        self.apply(app, Scene::ScreenCompare);
+        twice(app, "screen.prev");
+        let view = app.st.ui.screen_view;
+        self.checks.push(check("quick-clicks-repeat", view == ScreenView::Week(2), format!("{view:?} after two quick presses")));
+        self.apply(app, Scene::Page(PageKind::Today));
+        app.st.ui.cal_month = None;
+        let (y, m) = (app.st.local.year, app.st.local.month);
+        let next = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+        twice(app, "today.next");
+        let month = app.st.ui.cal_month;
+        self.checks.push(check("quick-clicks-once", month == Some(next), format!("{month:?} after two quick presses, want {next:?}")));
+        app.st.ui.cal_month = None;
     }
 
     /// The open island's easing: after a day change on Screen time, a month
@@ -3461,9 +3529,12 @@ impl SelfTest {
             let bars = (0..7).filter(|&i| app.selftest_hit_center(crate::ui::wid_n("screen.day", i)).is_some()).count();
             let back = app.selftest_hit_center(wid("screen.back")).is_some();
             let scroll = app.st.ui.screen_scroll;
-            let want_back = matches!(scene, Scene::ScreenDay | Scene::ScreenWeek);
-            let ok = bars == 7 && back == want_back && (scroll > 0.0) == (scene == Scene::ScreenScrolled);
-            checks.push(check("screen-time", ok, format!("{bars} bars, back {back}, scrolled {scroll:.0} DIP")));
+            let past = matches!(scene, Scene::ScreenPastWeek | Scene::ScreenPastDay | Scene::ScreenNarrow);
+            let want_back = past || matches!(scene, Scene::ScreenDay | Scene::ScreenWeek | Scene::ScreenCompare);
+            let arrows = (app.selftest_hit_center(wid("screen.prev")).is_some(), app.selftest_hit_center(wid("screen.next")).is_some());
+            let want_arrows = (past || scene == Scene::ScreenCompare, past);
+            let ok = bars == 7 && back == want_back && arrows == want_arrows && (scroll > 0.0) == (scene == Scene::ScreenScrolled);
+            checks.push(check("screen-time", ok, format!("{bars} bars, back {back}, arrows {arrows:?}, scrolled {scroll:.0} DIP")));
         }
         if scene == Scene::TaskDuePicker {
             let at = app.selftest_hit_center(crate::ui::wid_n("tasks.pick.quick", 1));
@@ -3840,7 +3911,9 @@ fn seed_screentime(st: &mut AppState, scene: Scene, theme: Theme) {
     let on = scene.page() == Some(PageKind::Screentime);
     st.addons.insert(poni_core::addons::SCREEN_TIME.id, if on { AddonStatus::Ready } else { AddonStatus::Off });
     st.screen = Default::default();
+    st.screen_old = ScreenOld::NotLoaded;
     st.screen_live = None;
+    st.settings.expanded_width = if scene == Scene::ScreenNarrow { 480.0 } else { 620.0 };
     if !on {
         crate::pages::screentime::reset(st);
         return;
@@ -3863,15 +3936,35 @@ fn seed_screentime(st: &mut AppState, scene: Scene, theme: Theme) {
         ("vlc.exe", "VLC media player", [0, 0, 0, 110, 0, 0, 0]),
         ("paint.exe", "Paint", [0, 0, 0, 0, 7, 0, 4]),
     ];
+    // The narrowest page takes the longest figures.
+    let times = if scene == Scene::ScreenNarrow { 2 } else { 1 };
     for (key, name, minutes) in APPS {
         for (i, m) in minutes.iter().enumerate() {
-            st.screen.add(&today.add_days(i as i64 - 6).day_key(), key, name, "", m * 60);
+            st.screen.add(&today.add_days(i as i64 - 6).day_key(), key, name, "", m * 60 * times);
         }
     }
+    let history = matches!(scene, Scene::ScreenCompare | Scene::ScreenPastWeek | Scene::ScreenPastDay | Scene::ScreenNarrow);
+    if history {
+        // Four more weeks, each a little busier or quieter than this one.
+        let mut older = poni_core::screentime::Usage::default();
+        for back in 7..35usize {
+            let day = today.add_days(-(back as i64)).day_key();
+            let share = [100, 115, 90, 130, 80][back / 7];
+            for (key, name, minutes) in APPS {
+                older.add(&day, key, name, "", minutes[6 - back % 7] * 60 * times * share / 100);
+            }
+            st.screen.totals.insert(day.clone(), older.total(&day));
+        }
+        st.screen_old = ScreenOld::Ready(older);
+    }
+    let day = days_from_civil(today.year, today.month, today.day);
     st.ui.screen_view = match scene {
         // Three days back.
-        Scene::ScreenDay => ScreenView::Day(days_from_civil(today.year, today.month, today.day) - 3),
-        Scene::ScreenWeek => ScreenView::Week,
+        Scene::ScreenDay => ScreenView::Day(day - 3),
+        Scene::ScreenWeek | Scene::ScreenCompare => ScreenView::Week(0),
+        Scene::ScreenPastWeek => ScreenView::Week(2),
+        Scene::ScreenPastDay => ScreenView::Day(day - 16),
+        Scene::ScreenNarrow => ScreenView::Week(1),
         _ => ScreenView::Today,
     };
     // Set here, not reset: this runs again before the picture, and the

@@ -85,6 +85,11 @@ pub enum AppEvent {
     FrontWindow(isize),
     /// An app's icon for the Screen time page (its program's key).
     ScreenIcon(String, crate::gfx::Image),
+    /// Screen time's older file was written with `done`'s days (None: it
+    /// couldn't be).
+    ScreenArchived { era: u64, done: Option<poni_core::screentime::Usage> },
+    /// Screen time's older days, read for the page.
+    ScreenHistory { load: u64, days: poni_core::screentime::Usage },
     /// Text copied in another app (the Clipboard add-on's listener).
     ClipboardText(String),
     /// A picture copied in another app, its files written (the same listener).
@@ -166,6 +171,8 @@ impl AppEvent {
             AppEvent::MicToggled(..) => "AppEvent::MicToggled",
             AppEvent::FrontWindow(..) => "AppEvent::FrontWindow",
             AppEvent::ScreenIcon(..) => "AppEvent::ScreenIcon",
+            AppEvent::ScreenArchived { .. } => "AppEvent::ScreenArchived",
+            AppEvent::ScreenHistory { .. } => "AppEvent::ScreenHistory",
             AppEvent::ClipboardText(..) => "AppEvent::ClipboardText",
             AppEvent::ClipboardPicture { .. } => "AppEvent::ClipboardPicture",
             AppEvent::ClipboardReady { .. } => "AppEvent::ClipboardReady",

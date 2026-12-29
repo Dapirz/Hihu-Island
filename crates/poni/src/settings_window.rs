@@ -50,7 +50,7 @@ const CONTENT_Y: f32 = 70.0;
 /// Sidebar rows.
 const NAV_Y: f32 = 64.0;
 const NAV_H: f32 = 30.0;
-const NAV_GAP: f32 = 2.0;
+const NAV_GAP: f32 = 1.0;
 const NAV_TILE: f32 = 22.0;
 /// A group's heading in the sidebar.
 const NAV_HEAD: f32 = 22.0;
@@ -178,12 +178,13 @@ pub enum Section {
     Addons,
     Focus,
     Clipboard,
+    ScreenTime,
     Prayer,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 14] = [
+    pub const ALL: [Section; 15] = [
         Section::General,
         Section::Appearance,
         Section::Island,
@@ -196,6 +197,7 @@ impl Section {
         Section::Addons,
         Section::Focus,
         Section::Clipboard,
+        Section::ScreenTime,
         Section::Prayer,
         Section::About,
     ];
@@ -214,6 +216,7 @@ impl Section {
             Section::Addons => "Add-ons",
             Section::Focus => "Focus",
             Section::Clipboard => "Clipboard",
+            Section::ScreenTime => "Screen time",
             Section::Prayer => "Prayer times",
             Section::About => "About",
         }
@@ -234,6 +237,7 @@ impl Section {
             Section::Addons => "addons",
             Section::Focus => "focus",
             Section::Clipboard => "clipboard",
+            Section::ScreenTime => "screen-time",
             Section::Prayer => "prayer",
             Section::About => "about",
         }
@@ -253,6 +257,7 @@ impl Section {
             Section::Addons => Icon::Addons,
             Section::Focus => Icon::Timer,
             Section::Clipboard => Icon::Clipboard,
+            Section::ScreenTime => Icon::Hourglass,
             Section::Prayer => Icon::Moon,
             Section::About => Icon::Gear,
         }
@@ -273,6 +278,7 @@ impl Section {
             Section::Addons => Color::hex(0x0A84FF),
             Section::Focus => palette::ORANGE,
             Section::Clipboard => palette::PURPLE,
+            Section::ScreenTime => Color::hex(0x5856D6),
             Section::Prayer => Color::hex(0x30B0A0),
             Section::About => Color::hex(0x8E8E93),
         }
@@ -289,6 +295,7 @@ impl Section {
             Section::Prayer => st.prayer_on(),
             Section::Focus => st.focus_on(),
             Section::Clipboard => st.clipboard_on(),
+            Section::ScreenTime => st.screentime_on(),
             Section::Notifications => st.notifications_on(),
             _ => true,
         }
@@ -350,6 +357,7 @@ pub enum Key {
     ClipMax,
     ClipKeep,
     ClipImages,
+    ScreenKeep,
     NotifyAccess,
     CalHijri,
     CalRamadan,
@@ -502,6 +510,8 @@ const OPEN_ON: [(bool, &str); 2] = [(false, "Hover"), (true, "Click")];
 /// None: until removed or pushed out).
 const CLIP_MAX: [(u32, &str); 4] = [(10, "10"), (25, "25"), (50, "50"), (100, "100")];
 const CLIP_KEEP: [(Option<u32>, &str); 4] = [(Some(3_600), "1 hour"), (Some(86_400), "1 day"), (Some(7 * 86_400), "7 days"), (None, "Forever")];
+/// The days the Screen time add-on keeps.
+const SCREEN_KEEP: [(u32, &str); 2] = [(7, "7 days"), (90, "90 days")];
 /// How long a paused song stays on the closed island (s; None: while paused).
 /// A song without lyrics: its title on the closed island all song long, or
 /// only for the moment a new track starts.
@@ -854,6 +864,13 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             ),
             Block::Note("Saved on this PC for your Windows account only. Copies from password managers that ask not to be recorded are skipped."),
         ],
+        Section::ScreenTime => vec![
+            Block::Group(
+                Some("History"),
+                vec![item(Key::ScreenKeep, "Keep", Some("With 7 days, older ones are deleted at midnight or the next start"), Ctl::Choice(names(&SCREEN_KEEP), chosen(&SCREEN_KEEP, s.screen_keep_days)))],
+            ),
+            Block::Note("Saved on this PC only. Switching the add-on off deletes it."),
+        ],
         Section::Focus => {
             let p = &s.pomodoro;
             let every = match p.long_every {
@@ -1187,6 +1204,10 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             _ => return,
         },
         Key::ClipImages => s.clipboard_images = !s.clipboard_images,
+        Key::ScreenKeep => match act {
+            Act::Pick(i) if i < SCREEN_KEEP.len() => s.screen_keep_days = SCREEN_KEEP[i].0,
+            _ => return,
+        },
         Key::MusicFps => match act {
             Act::Pick(i) if i < MUSIC_FPS.len() => s.music_fps = MUSIC_FPS[i].0,
             _ => return,

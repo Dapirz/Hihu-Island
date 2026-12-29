@@ -281,12 +281,13 @@ impl App {
                 }
                 let p = self.mouse_dip(lp);
                 self.input.mouse = Some(p);
-                let hit = self.hit_at(p).map(|h| h.id);
+                let hit = self.hit_at(p);
                 if let (Some(pid), Some(h)) = (self.input.pressed_id, hit) {
                     // The second press of a double-click doesn't click again
-                    // (no double toggles / double opens).
-                    if pid == h && !self.dbl_press {
-                        self.input.clicked = Some((h, MouseButton::Left));
+                    // (no double toggles / double opens), but on a button that
+                    // repeats.
+                    if pid == h.id && (!self.dbl_press || h.repeats) {
+                        self.input.clicked = Some((h.id, MouseButton::Left));
                     }
                 }
                 if self.input.down {

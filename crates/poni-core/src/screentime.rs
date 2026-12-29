@@ -1,5 +1,9 @@
 //! Screen time (the Screen time add-on): how long each app was in front,
-//! day by day, for the last [`KEEP_DAYS`] days.
+//! day by day, for the last [`HISTORY_DAYS`] days (or [`KEEP_DAYS`], as set).
+//!
+//! The last [`KEEP_DAYS`] days are kept in full in the file saved every
+//! minute. Older ones are moved, once a day, to a second file (the same
+//! shape), and only each one's total stays behind ([`Usage::totals`]).
 //!
 //! The app adds a stretch of time to the app that was in front when it
 //! ends: another window came to the front, the PC was locked or its screen
@@ -10,8 +14,10 @@ use crate::datetime::{civil_from_days, days_from_civil};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Days kept: today and the six before it.
+/// Days kept in full: today and the six before it.
 pub const KEEP_DAYS: usize = 7;
+/// Days kept in all, unless set to [`KEEP_DAYS`].
+pub const HISTORY_DAYS: usize = 90;
 
 /// One app's time on one day.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,11 +34,27 @@ pub struct AppTime {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub days: BTreeMap<String, BTreeMap<String, AppTime>>,
+    /// The whole-day seconds of days moved to the older file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub totals: BTreeMap<String, u64>,
 }
 
 /// A local date as the days are keyed.
 pub fn day_key(year: i32, month: u8, day: u8) -> String {
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The first day of the `keep` days that end on `today` (None: `today` isn't
+/// a date).
+fn first_key(today: &str, keep: usize) -> Option<String> {
+    let (y, m, d) = civil_from_days(parse_key(today)? - (keep as i64 - 1));
+    Some(day_key(y, m, d))
+}
+
+/// Day number `day` (since 1970-01-01) as the days are keyed.
+fn key_of(day: i64) -> String {
+    let (y, m, d) = civil_from_days(day);
+    day_key(y, m, d)
 }
 
 /// A key as days since 1970-01-01.
@@ -58,17 +80,91 @@ impl Usage {
         }
     }
 
-    /// Keep only the last [`KEEP_DAYS`] days up to `today` (and nothing
-    /// dated after it, from a clock set wrong). True when any went.
-    pub fn prune(&mut self, today: &str) -> bool {
+    /// Keep only the days (and totals) of the last `keep` up to `today`, by
+    /// date, not by count: a PC used one day a week keeps no more. Days dated
+    /// after today stay (a clock with a dead battery reads years back, and
+    /// would otherwise wipe everything); they just aren't shown. True when
+    /// any went.
+    pub fn prune(&mut self, today: &str, keep: usize) -> bool {
+        let Some(first) = first_key(today, keep) else { return false };
         let before = self.days.len();
-        // By date, not by count: a PC used one day a week keeps no more.
-        let first = parse_key(today).map(|z| z - (KEEP_DAYS as i64 - 1)).map(|z| {
-            let (y, m, d) = civil_from_days(z);
-            day_key(y, m, d)
-        });
-        self.days.retain(|d, _| d.as_str() <= today && first.as_deref().is_none_or(|f| d.as_str() >= f));
-        self.days.len() != before
+        self.days.retain(|d, _| *d >= first);
+        let totals = self.prune_totals(today, keep);
+        self.days.len() != before || totals
+    }
+
+    /// [`Usage::prune`] for the totals alone.
+    pub fn prune_totals(&mut self, today: &str, keep: usize) -> bool {
+        let Some(first) = first_key(today, keep) else { return false };
+        let before = self.totals.len();
+        self.totals.retain(|d, _| *d >= first);
+        self.totals.len() != before
+    }
+
+    /// The days old enough to move to the older file: those before the last
+    /// [`KEEP_DAYS`].
+    pub fn to_archive(&self, today: &str) -> Usage {
+        let Some(first) = first_key(today, KEEP_DAYS) else { return Usage::default() };
+        let days = self.days.iter().filter(|(d, _)| **d < first).map(|(d, a)| (d.clone(), a.clone())).collect();
+        Usage { days, ..Default::default() }
+    }
+
+    /// Put `done`'s days into this history, then drop what's older than
+    /// `keep`. A day already there takes each app's longer time, so doing it
+    /// twice changes nothing and a stretch counted on a day already moved (a
+    /// clock set back) can't replace the whole day.
+    pub fn merge(&mut self, done: &Usage, today: &str, keep: usize) {
+        for (day, apps) in &done.days {
+            let into = self.days.entry(day.clone()).or_default();
+            for (key, a) in apps {
+                let have = into.entry(key.clone()).or_default();
+                let secs = have.secs.max(a.secs);
+                *have = AppTime { secs, ..a.clone() };
+            }
+        }
+        self.prune(today, keep);
+    }
+
+    /// `done`'s days are safely in the older file: they leave this one, their
+    /// totals staying. A day that changed since it was copied stays, for next
+    /// time.
+    pub fn archived(&mut self, done: &Usage, today: &str, keep: usize) {
+        for (day, apps) in &done.days {
+            if self.days.get(day) == Some(apps) {
+                self.days.remove(day);
+                let secs = apps.values().map(|a| a.secs).sum();
+                let total = self.totals.entry(day.clone()).or_default();
+                *total = (*total).max(secs);
+            }
+        }
+        self.prune_totals(today, keep);
+    }
+
+    /// The oldest day with any time among the `keep` ending on day `today`
+    /// (days since 1970-01-01).
+    pub fn oldest(&self, today: i64, keep: usize) -> Option<i64> {
+        let (first, last) = (key_of(today - (keep as i64 - 1)), key_of(today));
+        let kept = |d: &&String| **d >= first && **d <= last;
+        let full = self.days.keys().filter(kept).find(|d| self.total(d) > 0);
+        let summed = self.totals.iter().filter(|(d, t)| kept(d) && **t > 0).map(|(d, _)| d).next();
+        full.into_iter().chain(summed).min().and_then(|d| parse_key(d))
+    }
+
+    /// How the seven days ending `weeks_back` weeks ago compare with the
+    /// seven before them, in percent. The week ending today compares its six
+    /// complete days with the same weekdays a week earlier. None unless
+    /// counting had started by the earlier span's first day, and that span
+    /// has any time.
+    pub fn week_change(&self, today: i64, weeks_back: u32, keep: usize) -> Option<i64> {
+        let end = today - 7 * i64::from(weeks_back) - i64::from(weeks_back == 0);
+        let days = if weeks_back == 0 { 6 } else { 7 };
+        let start = end - (days - 1);
+        if self.oldest(today, keep)? > start - 7 {
+            return None;
+        }
+        let sum = |from: i64| (from..from + days).map(|d| self.total(&key_of(d))).sum::<u64>() as i64;
+        let (now, before) = (sum(start), sum(start - 7));
+        (before > 0).then(|| (((now - before) * 100) as f64 / before as f64).round() as i64)
     }
 
     /// `day`'s apps, most time first (ties by name).
@@ -81,28 +177,46 @@ impl Usage {
     /// Each app's time added up over `days`, most first. Its name and path
     /// are the newest day's that has one.
     pub fn span_apps(&self, days: &[String]) -> Vec<(String, AppTime)> {
-        let mut sum: BTreeMap<&str, AppTime> = BTreeMap::new();
         // The map goes by date, so a later day's name wins.
-        for (_, apps) in self.days.iter().filter(|(d, _)| days.contains(d)) {
-            for (key, a) in apps {
-                let s = sum.entry(key).or_default();
-                s.secs += a.secs;
-                if !a.name.is_empty() {
-                    s.name.clone_from(&a.name);
-                }
-                if !a.path.is_empty() {
-                    s.path.clone_from(&a.path);
-                }
-            }
-        }
-        let mut v: Vec<(String, AppTime)> = sum.into_iter().map(|(k, a)| (k.to_string(), a)).collect();
-        sort_apps(&mut v);
-        v
+        sum_apps(self.days.iter().filter(|(d, _)| days.contains(d)).map(|(_, apps)| apps))
     }
 
-    /// `day`'s whole screen time.
+    /// `day`'s whole screen time: from its apps, or the total it left.
     pub fn total(&self, day: &str) -> u64 {
-        self.days.get(day).map_or(0, |m| m.values().map(|a| a.secs).sum())
+        match self.days.get(day) {
+            Some(m) => m.values().map(|a| a.secs).sum(),
+            None => self.totals.get(day).copied().unwrap_or(0),
+        }
+    }
+}
+
+/// Each app's time added up over `days` (oldest first, so a later day's name
+/// and path win), most first.
+pub fn sum_apps<'a>(days: impl Iterator<Item = &'a BTreeMap<String, AppTime>>) -> Vec<(String, AppTime)> {
+    let mut sum: BTreeMap<&str, AppTime> = BTreeMap::new();
+    for apps in days {
+        for (key, a) in apps {
+            let s = sum.entry(key).or_default();
+            s.secs += a.secs;
+            if !a.name.is_empty() {
+                s.name.clone_from(&a.name);
+            }
+            if !a.path.is_empty() {
+                s.path.clone_from(&a.path);
+            }
+        }
+    }
+    let mut v: Vec<(String, AppTime)> = sum.into_iter().map(|(k, a)| (k.to_string(), a)).collect();
+    sort_apps(&mut v);
+    v
+}
+
+/// "12% less than the week before" and its short form "−12%".
+pub fn change_text(percent: i64) -> (String, String) {
+    match percent {
+        0 => ("Same as the week before".to_string(), "0%".to_string()),
+        p if p < 0 => (format!("{}% less than the week before", -p), format!("\u{2212}{}%", -p)),
+        p => (format!("{p}% more than the week before"), format!("+{p}%")),
     }
 }
 
@@ -164,10 +278,16 @@ mod tests {
         for d in 10..=20 {
             u.add(&day_key(2026, 11, d), "a.exe", "A", "", 60);
         }
+        // Dated after today: kept (it used to be dropped), since a clock set
+        // years back by a dead battery would drop every real day.
         u.add("2027-01-01", "a.exe", "A", "", 60);
-        assert!(u.prune(&day_key(2026, 11, 20)));
-        assert_eq!(u.days.keys().cloned().collect::<Vec<_>>(), (14..=20).map(|d| day_key(2026, 11, d)).collect::<Vec<_>>());
-        assert!(!u.prune(&day_key(2026, 11, 20)));
+        assert!(u.prune(&day_key(2026, 11, 20), KEEP_DAYS));
+        let mut want: Vec<String> = (14..=20).map(|d| day_key(2026, 11, d)).collect();
+        want.push("2027-01-01".into());
+        assert_eq!(u.days.keys().cloned().collect::<Vec<_>>(), want);
+        assert!(!u.prune(&day_key(2026, 11, 20), KEEP_DAYS));
+        assert!(!u.prune("2015-01-01", KEEP_DAYS), "a clock far back drops nothing");
+        assert_eq!(u.days.len(), 8);
     }
 
     #[test]
@@ -176,8 +296,130 @@ mod tests {
         for k in [day_key(2026, 11, 30), day_key(2026, 12, 7), day_key(2026, 12, 15), day_key(2026, 12, 21)] {
             u.add(&k, "a.exe", "A", "", 60);
         }
-        assert!(u.prune(&day_key(2026, 12, 21)));
+        assert!(u.prune(&day_key(2026, 12, 21), KEEP_DAYS));
         assert_eq!(u.days.keys().cloned().collect::<Vec<_>>(), [day_key(2026, 12, 15), day_key(2026, 12, 21)]);
+    }
+
+    /// Day `i` after 2026-01-01.
+    fn nth(i: i64) -> String {
+        key_of(days_from_civil(2026, 1, 1) + i)
+    }
+
+    #[test]
+    fn old_days_are_archived_and_leave_their_totals() {
+        let mut u = Usage::default();
+        for i in 0..12 {
+            u.add(&nth(i), "a.exe", "A", "C:\\a.exe", 60);
+            u.add(&nth(i), "b.exe", "B", "", 40);
+        }
+        let today = nth(11);
+        let done = u.to_archive(&today);
+        assert_eq!(done.days.keys().cloned().collect::<Vec<_>>(), (0..5).map(nth).collect::<Vec<_>>());
+        let mut older = Usage::default();
+        older.merge(&done, &today, HISTORY_DAYS);
+        let once = older.clone();
+        older.merge(&done, &today, HISTORY_DAYS);
+        assert_eq!(older, once, "doing it again changes nothing");
+        assert_eq!(older, done);
+        u.archived(&done, &today, HISTORY_DAYS);
+        assert_eq!(u.days.len(), KEEP_DAYS);
+        assert_eq!(u.totals.len(), 5);
+        assert_eq!(u.total(&nth(0)), 100, "from the totals");
+        assert_eq!(u.total(&nth(11)), 100, "from the day");
+        assert!(u.to_archive(&today).days.is_empty());
+        let back: Usage = serde_json::from_str(&serde_json::to_string(&u).unwrap()).unwrap();
+        assert_eq!(back, u);
+        // Seven days only: the totals go.
+        assert!(u.prune(&today, KEEP_DAYS));
+        assert!(u.totals.is_empty());
+    }
+
+    #[test]
+    fn the_history_is_pruned_by_date() {
+        let mut older = Usage::default();
+        let mut done = Usage::default();
+        for i in [0, 10, 11, 200] {
+            done.add(&nth(i), "a.exe", "A", "", 60);
+        }
+        // Today is day 100: day 11 is the oldest of the 90, day 200 is ahead.
+        older.merge(&done, &nth(100), HISTORY_DAYS);
+        assert_eq!(older.days.keys().cloned().collect::<Vec<_>>(), [nth(11), nth(200)]);
+    }
+
+    #[test]
+    fn a_day_changed_while_archiving_stays() {
+        let mut u = Usage::default();
+        u.add(&nth(0), "a.exe", "A", "", 60);
+        let done = u.to_archive(&nth(20));
+        u.add(&nth(0), "a.exe", "A", "", 30);
+        u.archived(&done, &nth(20), HISTORY_DAYS);
+        assert_eq!(u.total(&nth(0)), 90);
+        assert!(u.totals.is_empty());
+        // A stretch on a day already moved (a clock set back) adds to
+        // neither's loss: the longer time stays.
+        let mut older = done.clone();
+        let mut late = Usage::default();
+        late.add(&nth(0), "a.exe", "A", "", 5);
+        older.merge(&late, &nth(20), HISTORY_DAYS);
+        assert_eq!(older.total(&nth(0)), 60);
+    }
+
+    #[test]
+    fn the_oldest_day_is_the_oldest_shown() {
+        let today = days_from_civil(2026, 1, 1) + 100;
+        let mut u = Usage::default();
+        assert_eq!(u.oldest(today, HISTORY_DAYS), None);
+        u.totals.insert(nth(5), 60);
+        u.totals.insert(nth(40), 60);
+        u.add(&nth(99), "a.exe", "A", "", 60);
+        u.add(&nth(150), "a.exe", "A", "", 60);
+        assert_eq!(u.oldest(today, HISTORY_DAYS), Some(today - 60), "day 5 is past the 90");
+        assert_eq!(u.oldest(today, KEEP_DAYS), Some(today - 1));
+    }
+
+    #[test]
+    fn a_week_compares_with_the_one_before() {
+        let today = days_from_civil(2026, 1, 1) + 40;
+        let mut u = Usage::default();
+        let set = |u: &mut Usage, i: i64, secs: u64| {
+            u.totals.insert(nth(i), secs);
+        };
+        // Days 27..=33 at 100 s, 34..=39 at 80 s, today far more.
+        for i in 27..34 {
+            set(&mut u, i, 100);
+        }
+        for i in 34..40 {
+            set(&mut u, i, 80);
+        }
+        set(&mut u, 40, 9999);
+        // This week: days 34..=39 against 27..=32, today left out.
+        assert_eq!(u.week_change(today, 0, HISTORY_DAYS), Some(-20));
+        // Last week (27..=33) against 20..=26: counting hadn't started.
+        assert_eq!(u.week_change(today, 1, HISTORY_DAYS), None);
+        set(&mut u, 20, 350);
+        assert_eq!(u.week_change(today, 1, HISTORY_DAYS), Some(100));
+        assert_eq!(u.week_change(today, 0, KEEP_DAYS), None, "seven days kept: nothing before");
+        // Counting started one day into the earlier span.
+        let mut late = u.clone();
+        late.totals.retain(|d, _| *d >= nth(28));
+        assert_eq!(late.week_change(today, 0, HISTORY_DAYS), None);
+        // An earlier span with no time at all.
+        let mut empty = u.clone();
+        empty.totals.retain(|d, _| *d < nth(27) || *d > nth(33));
+        assert_eq!(empty.week_change(today, 0, HISTORY_DAYS), None);
+    }
+
+    #[test]
+    fn changes_read_as_words() {
+        assert_eq!(change_text(-12), ("12% less than the week before".into(), "\u{2212}12%".into()));
+        assert_eq!(change_text(8), ("8% more than the week before".into(), "+8%".into()));
+        assert_eq!(change_text(0).0, "Same as the week before");
+    }
+
+    #[test]
+    fn a_file_without_totals_loads() {
+        let u: Usage = serde_json::from_str(r#"{"days":{}}"#).unwrap();
+        assert!(u.totals.is_empty());
     }
 
     #[test]

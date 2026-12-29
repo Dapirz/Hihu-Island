@@ -84,6 +84,8 @@ impl App {
                 self.st.screen_icons.insert(key, Some(img));
                 self.request_frame();
             }
+            AppEvent::ScreenArchived { era, done } => self.screen_archived(era, done),
+            AppEvent::ScreenHistory { load, days } => self.screen_history_loaded(load, days),
             AppEvent::ClipboardText(t) => {
                 // One copy answers for ours: a later one of the same words is
                 // the person's own.
@@ -551,6 +553,7 @@ impl App {
         for c in cmds {
             match c {
                 Command::ScreenIcons(list) => self.screen_icons(list),
+                Command::ScreenHistory => self.screen_history(),
                 Command::CopyClip(id) => self.clip_copy(id),
                 Command::ClipThumbs(ids) => {
                     if self.selftest.is_none() {

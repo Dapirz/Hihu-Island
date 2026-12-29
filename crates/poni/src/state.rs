@@ -418,8 +418,19 @@ pub enum ScreenView {
     /// An earlier day of the seven, as days since 1970-01-01, so midnight
     /// doesn't put another day in its place.
     Day(i64),
-    /// The seven days added up.
-    Week,
+    /// Seven days added up: those ending this many weeks back (0: the last
+    /// seven).
+    Week(u32),
+}
+
+/// The Screen time days older than the last seven, read only while the page
+/// shows one.
+#[derive(Debug, Default)]
+pub enum ScreenOld {
+    #[default]
+    NotLoaded,
+    Loading,
+    Ready(poni_core::screentime::Usage),
 }
 
 /// Where finding the PC's place stands.
@@ -562,6 +573,7 @@ pub struct AppState {
     /// Screen time: the days counted, the stretch under way (for the page's
     /// running total), and the apps' icons by key.
     pub screen: poni_core::screentime::Usage,
+    pub screen_old: ScreenOld,
     pub screen_live: Option<ScreenLive>,
     pub screen_icons: std::collections::HashMap<String, Option<crate::gfx::Image>>,
     /// The Clipboard add-on's history.
@@ -675,6 +687,7 @@ impl AppState {
             clip: poni_core::cliphist::ClipHistory::new(clip_cap),
             clip_thumbs: std::collections::HashMap::new(),
             screen: poni_core::screentime::Usage::default(),
+            screen_old: ScreenOld::NotLoaded,
             screen_live: None,
             screen_icons: std::collections::HashMap::new(),
             notify_logos: std::collections::HashMap::new(),

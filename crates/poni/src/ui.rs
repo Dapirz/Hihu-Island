@@ -60,6 +60,8 @@ pub struct Hit {
     pub id: WidgetId,
     pub rect: Rect,
     pub cursor: CursorKind,
+    /// Every quick press clicks ([`Ui::repeat_button`]).
+    pub repeats: bool,
 }
 
 /// Input state owned by the app and shared with widgets.
@@ -280,7 +282,7 @@ impl<'a, 'g> Ui<'a, 'g> {
 
     /// Register an interactive region and get its state.
     pub fn interact(&mut self, id: WidgetId, r: Rect, cursor: CursorKind) -> Resp {
-        self.hits.push(Hit { id, rect: r, cursor });
+        self.hits.push(Hit { id, rect: r, cursor, repeats: false });
         let hovered = self.hovered(r);
         let pressed = self.input.down && self.input.pressed_id == Some(id);
         let clicked = self.input.clicked == Some((id, MouseButton::Left));
@@ -302,6 +304,16 @@ impl<'a, 'g> Ui<'a, 'g> {
     /// Invisible clickable area.
     pub fn button(&mut self, id: WidgetId, r: Rect) -> Resp {
         self.interact(id, r, CursorKind::Hand)
+    }
+
+    /// A [`Ui::button`] meant to be pressed several times in a row: the second
+    /// press of a double-click clicks it too.
+    pub fn repeat_button(&mut self, id: WidgetId, r: Rect) -> Resp {
+        let resp = self.button(id, r);
+        if let Some(h) = self.hits.last_mut() {
+            h.repeats = true;
+        }
+        resp
     }
 
     /// Round icon button with hover/pressed background.

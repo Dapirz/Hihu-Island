@@ -42,8 +42,12 @@ pub fn read(text: &str) -> Result<Backup, &'static str> {
 }
 
 /// Clipboard history and Screen time delete what they kept, for good, when
-/// switched off: a backup made while one was off doesn't switch it off.
+/// switched off: a backup made while one was off doesn't switch it off, nor
+/// shorten how long Screen time keeps its days.
 pub fn keep_collecting(new: &mut Settings, now: &Settings) {
+    if now.addon_on(crate::addons::SCREEN_TIME.id) {
+        new.screen_keep_days = new.screen_keep_days.max(now.screen_keep_days);
+    }
     for a in [crate::addons::CLIPBOARD, crate::addons::SCREEN_TIME] {
         if now.addon_on(a.id) {
             new.set_addon(a.id, true);
@@ -76,6 +80,24 @@ mod tests {
         keep_collecting(&mut new, &now);
         assert!(new.addon_on(crate::addons::CLIPBOARD.id), "on now: stays on");
         assert!(new.addon_on(crate::addons::SCREEN_TIME.id), "the backup may switch one on");
+    }
+
+    #[test]
+    fn a_backup_never_shortens_screen_times_keep() {
+        let mut now = Settings::default();
+        now.set_addon(crate::addons::SCREEN_TIME.id, true);
+        let mut new = Settings { screen_keep_days: 7, ..Default::default() };
+        keep_collecting(&mut new, &now);
+        assert_eq!(new.screen_keep_days, 90);
+        // Off now: the backup's choice.
+        let mut new = Settings { screen_keep_days: 7, ..Default::default() };
+        keep_collecting(&mut new, &Settings::default());
+        assert_eq!(new.screen_keep_days, 7);
+        // And it may lengthen.
+        now.screen_keep_days = 7;
+        let mut new = Settings::default();
+        keep_collecting(&mut new, &now);
+        assert_eq!(new.screen_keep_days, 90);
     }
 
     #[test]

@@ -226,7 +226,7 @@ An add-on with no files is just a switch.
 
 | Where | What |
 |---|---|
-| `%APPDATA%\Hihu\` | `settings.json`, `data.json` (tasks, events, shelf, focus counts, script), `screentime.json`, `banners.json` (Windows' banner settings to put back) |
+| `%APPDATA%\Hihu\` | `settings.json`, `data.json` (tasks, events, shelf, focus counts, script), `screentime.json` (the last 7 days, and the older days' totals) and `screentime-older.json` (their apps, up to 90 days; written once a day), `banners.json` (Windows' banner settings to put back) |
 | `%LOCALAPPDATA%\Hihu\` | `hihu.log`, `lyrics\`, `addons\`, `clipboard.bin` and `clips\` (the history's pictures; sealed with DPAPI) |
 | `Documents\Hihu Island\Backups\` | exported backups (settings and data, no secrets) |
 

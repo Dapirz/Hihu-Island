@@ -186,7 +186,7 @@ pub const CLIPBOARD: Addon = Addon {
 pub const SCREEN_TIME: Addon = Addon {
     id: "screentime",
     title: "Screen time",
-    blurb: "How long each app was in front, today and this week.",
+    blurb: "How long each app was in front, day by day and by the week.",
     tag: "",
     files: &[],
     on_by_default: false,

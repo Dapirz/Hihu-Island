@@ -669,6 +669,11 @@ pub struct App {
     snoozed: Vec<(i64, String, String, Option<u64>, u64)>,
     /// screentime.json could be read (or wasn't there): it may be saved.
     screen_writable: bool,
+    /// The day the older days were last looked after, whether they're being
+    /// written now, and the newest read of them asked for.
+    screen_swept: String,
+    screen_archiving: bool,
+    screen_load: u64,
     /// The event or task the reminder on show is for (its "10 min").
     reminded: u64,
     /// The alarm being heard (`crate::alarm`).
@@ -855,6 +860,9 @@ impl App {
             alarm_heard: None,
             repin: false,
             screen_writable: true,
+            screen_swept: String::new(),
+            screen_archiving: false,
+            screen_load: 0,
         })
     }
 

@@ -50,6 +50,11 @@ pub fn screentime_path() -> PathBuf {
     data_dir().join("screentime.json")
 }
 
+/// Screen time's days older than the last seven.
+pub fn screentime_older_path() -> PathBuf {
+    data_dir().join("screentime-older.json")
+}
+
 /// The audio parts Meeting notes (removed 14 Dec 2026) left; deleted once at
 /// start.
 pub fn old_notes_audio_dir() -> PathBuf {

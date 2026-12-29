@@ -36,6 +36,8 @@ pub enum Command {
     Media(MediaCmd),
     /// Fetch these apps' icons for the Screen time page (key, program path).
     ScreenIcons(Vec<(String, String)>),
+    /// Read the Screen time days older than the last seven for the page.
+    ScreenHistory,
     /// Put this text on the clipboard (a Clipboard page row), without
     /// recording it again.
     CopyText(String),

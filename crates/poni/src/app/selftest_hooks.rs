@@ -294,6 +294,14 @@ impl App {
         self.expanded
     }
 
+    /// The second press of a double-click at `p` (DIPs) and its release, as
+    /// Windows sends it after a quick first press.
+    pub fn selftest_press_again(&mut self, p: Point) {
+        let lp = self.selftest_lparam(p);
+        self.handle_island(WM_LBUTTONDBLCLK, WPARAM(0), lp, &mut Vec::new());
+        self.handle_island(WM_LBUTTONUP, WPARAM(0), lp, &mut Vec::new());
+    }
+
     /// A press on the island at `p` (DIPs), a move `dx` DIPs sideways and
     /// the release there, through the island's own mouse messages. Returns
     /// whether the island opened.

@@ -435,6 +435,8 @@ pub struct Settings {
     pub clipboard_keep_s: Option<u32>,
     /// ...and whether it keeps copied pictures too.
     pub clipboard_images: bool,
+    /// The Screen time add-on: the days it keeps, 7 or 90.
+    pub screen_keep_days: u32,
     /// Today's calendar: the Hijri months on it; Ramadan mode (Imsak and
     /// Berbuka on the countdown, the fasting days on the calendar); the
     /// Tasks add-on's tasks due on a day. All off: the red dates, their
@@ -728,6 +730,7 @@ impl Default for Settings {
             cover_tint: true,
             music_clock: true,
             clipboard_max: 25,
+            screen_keep_days: 90,
             clipboard_keep_s: Some(86_400),
             clipboard_images: true,
             cal_hijri: false,
@@ -877,6 +880,9 @@ impl Settings {
         self.lyrics_device_offsets.drain(..over);
         self.lyrics_size = self.lyrics_size.clamp(11, 18);
         self.clipboard_max = self.clipboard_max.clamp(5, 500);
+        if self.screen_keep_days != 7 {
+            self.screen_keep_days = 90;
+        }
         self.clipboard_keep_s = self.clipboard_keep_s.map(|s| s.clamp(60, 365 * 86_400));
         self.island_scale_pct = self.island_scale_pct.clamp(80, 150);
         self.smoke_opacity_pct = self.smoke_opacity_pct.clamp(30, 95);

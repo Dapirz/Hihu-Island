@@ -1,10 +1,17 @@
-//! The Screen time add-on's tracker and its file.
+//! The Screen time add-on's tracker and its files: screentime.json (the last
+//! seven days, saved each minute) and screentime-older.json (the days before,
+//! written once a day and read only when the page asks).
 
 use super::*;
+use crate::state::ScreenOld;
+use poni_core::screentime::{Usage, KEEP_DAYS};
 
 /// The same for screentime.json: one write at a time, the newest snapshot wins.
 static SCREEN_WRITE: Mutex<()> = Mutex::new(());
 static SCREEN_LATEST: AtomicU64 = AtomicU64::new(0);
+/// Moves on when Screen time goes off: a thread that reads or writes the older
+/// file from before stands down, and its answer is ignored.
+static SCREEN_ERA: AtomicU64 = AtomicU64::new(0);
 
 impl App {
     // ------------------------------------------------------------ screen time
@@ -12,15 +19,17 @@ impl App {
     /// Screen time came on (or was on at start): its saved days back, the
     /// foreground hook reporting, and a stretch for what's in front.
     pub(super) fn screentime_on(&mut self) {
-        let (mut usage, outcome): (poni_core::screentime::Usage, _) = poni_core::store::load_json(&paths::screentime_path());
+        let (usage, outcome): (Usage, _) = poni_core::store::load_json(&paths::screentime_path());
         // One that couldn't be read isn't saved over this run (audit A5).
         self.screen_writable = outcome.writable();
         if let Some(m) = outcome.message() {
             pwarn!("screen time: {m}");
         }
-        usage.prune(&self.st.local.day_key());
         self.st.screen = usage;
+        // The tracker first: a sweep only saves while there is one.
         self.screen.get_or_insert_with(Default::default);
+        self.screen_swept.clear();
+        self.screen_sweep();
         self.sync_front_reports();
         pinfo!("screen time: counting");
         self.screen_presence();
@@ -34,7 +43,9 @@ impl App {
         self.screen = None;
         // The hook keeps saying which window is in front for the island's lock.
         self.sync_front_reports();
-        self.st.screen = poni_core::screentime::Usage::default();
+        self.st.screen = Usage::default();
+        self.screen_archiving = false;
+        self.screen_swept.clear();
         self.st.screen_live = None;
         self.st.screen_icons.clear();
         crate::pages::screentime::reset(&mut self.st);
@@ -42,18 +53,125 @@ impl App {
         // A save still in flight must not bring the file back: it stands down
         // (the ticket moved on) and the delete waits for one that's writing.
         SCREEN_LATEST.fetch_add(1, Ordering::SeqCst);
+        SCREEN_ERA.fetch_add(1, Ordering::SeqCst);
         let _turn = SCREEN_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        let path = paths::screentime_path();
-        // The backup and any damaged copy moved aside hold days too.
-        let copies = poni_core::store::other_copies(&path);
-        for p in std::iter::once(path).chain(copies) {
-            if let Err(e) = std::fs::remove_file(p) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    pwarn!("screen time: couldn't delete the counted days ({e})");
-                }
-            }
-        }
+        delete_days(paths::screentime_path());
+        delete_days(paths::screentime_older_path());
         pinfo!("screen time: stopped");
+    }
+
+    /// Once a day (and at start): the days that left the last seven move to
+    /// the older file, and what's older than the keep goes. A failure waits
+    /// for the next day or start.
+    fn screen_sweep(&mut self) {
+        let today = self.st.local.day_key();
+        if self.selftest.is_some() || !self.screen_writable || self.screen_archiving || self.screen_swept == today {
+            return;
+        }
+        self.screen_swept.clone_from(&today);
+        let keep = self.st.settings.screen_keep_days as usize;
+        let era = SCREEN_ERA.load(Ordering::SeqCst);
+        if keep <= KEEP_DAYS {
+            if self.st.screen.prune(&today, keep) {
+                self.screen_dirty = true;
+                self.save_screentime(true);
+            }
+            let _ = std::thread::Builder::new().name("poni-screen-drop".into()).spawn(move || {
+                let _turn = SCREEN_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+                if SCREEN_ERA.load(Ordering::SeqCst) == era {
+                    delete_days(paths::screentime_older_path());
+                }
+            });
+            return;
+        }
+        // A total gone means the older file holds a day past the keep too.
+        let expired = self.st.screen.prune_totals(&today, keep);
+        if expired {
+            self.screen_dirty = true;
+            self.save_screentime(true);
+        }
+        let done = self.st.screen.to_archive(&today);
+        if done.days.is_empty() && !expired {
+            return;
+        }
+        let sink = self.sink.clone();
+        let spawned = std::thread::Builder::new().name("poni-screen-archive".into()).spawn(move || {
+            let turn = SCREEN_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            if SCREEN_ERA.load(Ordering::SeqCst) != era {
+                return;
+            }
+            let path = paths::screentime_older_path();
+            let (mut older, outcome): (Usage, _) = poni_core::store::load_json(&path);
+            if let Some(m) = outcome.message() {
+                crate::plog::write("WARN", &format!("screen time: {m}"));
+            }
+            older.merge(&done, &today, keep);
+            // One that couldn't be read isn't written over.
+            let ok = outcome.writable()
+                && poni_core::store::save_json_atomic(&path, &older)
+                    .inspect_err(|e| crate::plog::write("WARN", &format!("screen time: couldn't save the older days ({e})")))
+                    .is_ok();
+            drop(turn);
+            sink.send(AppEvent::ScreenArchived { era, done: ok.then_some(done) });
+        });
+        self.screen_archiving = spawned.is_ok();
+    }
+
+    /// The older file has `done`'s days now (None: it couldn't be written, and
+    /// they stay where they are).
+    pub(super) fn screen_archived(&mut self, era: u64, done: Option<Usage>) {
+        if era != SCREEN_ERA.load(Ordering::SeqCst) || self.screen.is_none() {
+            return;
+        }
+        self.screen_archiving = false;
+        let Some(done) = done else { return };
+        let today = self.st.local.day_key();
+        let keep = self.st.settings.screen_keep_days as usize;
+        self.st.screen.archived(&done, &today, keep);
+        self.screen_dirty = true;
+        self.save_screentime(true);
+        // The page's copy mustn't fall behind; one still on its way is asked
+        // for again.
+        match &mut self.st.screen_old {
+            ScreenOld::Ready(old) => old.merge(&done, &today, keep),
+            ScreenOld::Loading => {
+                self.st.screen_old = ScreenOld::NotLoaded;
+                self.screen_load += 1;
+            }
+            ScreenOld::NotLoaded => {}
+        }
+        if self.expanded && self.st.page == PageKind::Screentime {
+            self.request_frame();
+        }
+    }
+
+    /// Read the older days for the page, on a thread of their own.
+    pub(super) fn screen_history(&mut self) {
+        if self.selftest.is_some() {
+            return;
+        }
+        self.screen_load += 1;
+        let (load, era, sink) = (self.screen_load, SCREEN_ERA.load(Ordering::SeqCst), self.sink.clone());
+        let _ = std::thread::Builder::new().name("poni-screen-history".into()).spawn(move || {
+            let turn = SCREEN_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            if SCREEN_ERA.load(Ordering::SeqCst) != era {
+                return;
+            }
+            let (older, outcome): (Usage, _) = poni_core::store::load_json(&paths::screentime_older_path());
+            if let Some(m) = outcome.message() {
+                crate::plog::write("WARN", &format!("screen time: {m}"));
+            }
+            drop(turn);
+            sink.send(AppEvent::ScreenHistory { load, days: older });
+        });
+    }
+
+    /// The older days, if the page still waits for them.
+    pub(super) fn screen_history_loaded(&mut self, load: u64, days: Usage) {
+        if load == self.screen_load && matches!(self.st.screen_old, ScreenOld::Loading) {
+            self.st.screen_old = ScreenOld::Ready(days);
+            self.request_frame();
+        }
     }
 
     /// Someone can be at the PC: not locked, the screen on.
@@ -178,9 +296,7 @@ impl App {
             // Cut back at the last touch, so the idle close later lands right.
             self.screen_cut(self.st.unix - idle as i64);
         }
-        if self.st.screen.prune(&self.st.local.day_key()) {
-            self.screen_dirty = true;
-        }
+        self.screen_sweep();
         self.save_screentime(true);
         if self.expanded && self.st.page == PageKind::Screentime {
             self.request_frame();
@@ -224,5 +340,18 @@ impl App {
                 }
             }
         });
+    }
+}
+
+/// Delete a file of counted days, with its backup and any damaged copy moved
+/// aside: they hold days too.
+fn delete_days(path: std::path::PathBuf) {
+    let copies = poni_core::store::other_copies(&path);
+    for p in std::iter::once(path).chain(copies) {
+        if let Err(e) = std::fs::remove_file(p) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                crate::plog::write("WARN", &format!("screen time: couldn't delete the counted days ({e})"));
+            }
+        }
     }
 }
