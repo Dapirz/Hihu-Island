@@ -9,6 +9,9 @@ use poni_core::screentime::{Usage, KEEP_DAYS};
 /// The same for screentime.json: one write at a time, the newest snapshot wins.
 static SCREEN_WRITE: Mutex<()> = Mutex::new(());
 static SCREEN_LATEST: AtomicU64 = AtomicU64::new(0);
+/// A write of screentime.json failed: the next call of `save_screentime`
+/// writes again even if nothing changed.
+static SCREEN_UNSAVED: AtomicBool = AtomicBool::new(false);
 /// Moves on when Screen time goes off: a thread that reads or writes the older
 /// file from before stands down, and its answer is ignored.
 static SCREEN_ERA: AtomicU64 = AtomicU64::new(0);
@@ -55,6 +58,8 @@ impl App {
         SCREEN_LATEST.fetch_add(1, Ordering::SeqCst);
         SCREEN_ERA.fetch_add(1, Ordering::SeqCst);
         let _turn = SCREEN_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        // A write that failed before this mustn't bring one on later.
+        SCREEN_UNSAVED.store(false, Ordering::SeqCst);
         delete_days(paths::screentime_path());
         delete_days(paths::screentime_older_path());
         pinfo!("screen time: stopped");
@@ -306,7 +311,9 @@ impl App {
     /// Write the counted days when they changed (`thread`: off the UI
     /// thread; at the end, right here).
     pub(super) fn save_screentime(&mut self, thread: bool) {
-        if !std::mem::take(&mut self.screen_dirty) || self.screen.is_none() || self.selftest.is_some() || !self.screen_writable {
+        // `|`, not `||`: both flags are cleared.
+        let dirty = std::mem::take(&mut self.screen_dirty) | SCREEN_UNSAVED.swap(false, Ordering::SeqCst);
+        if !dirty || self.screen.is_none() || self.selftest.is_some() || !self.screen_writable {
             return;
         }
         let usage = self.st.screen.clone();
@@ -320,10 +327,13 @@ impl App {
             }
             if let Err(e) = poni_core::store::save_json_atomic(&paths::screentime_path(), &usage) {
                 crate::plog::write("WARN", &format!("screen time: couldn't save ({e})"));
+                SCREEN_UNSAVED.store(true, Ordering::SeqCst);
             }
         };
         if thread {
-            let _ = std::thread::Builder::new().name("poni-screen-save".into()).spawn(save);
+            if std::thread::Builder::new().name("poni-screen-save".into()).spawn(save).is_err() {
+                SCREEN_UNSAVED.store(true, Ordering::SeqCst);
+            }
         } else {
             save();
         }

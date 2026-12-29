@@ -29,7 +29,8 @@ pub fn make(settings: &Settings, store: &Store, now: i64) -> Result<String, Stri
 
 /// A backup read back, or why not (in plain words).
 pub fn read(text: &str) -> Result<Backup, &'static str> {
-    let b: Backup = serde_json::from_str(text).map_err(|_| "That file isn't a Hihu backup")?;
+    // Notepad and PowerShell 5.1 may put a BOM first.
+    let b: Backup = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| "That file isn't a Hihu backup")?;
     if b.kind != KIND {
         return Err("That file isn't a Hihu backup");
     }
@@ -55,10 +56,11 @@ pub fn keep_collecting(new: &mut Settings, now: &Settings) {
     }
 }
 
-/// `\\server\share\…`, `//server/…` or a `\\?\UNC\` path.
+/// `\\server\share\…`, a `\\?\UNC\` path, or the NT form `\??\UNC\…`, which
+/// Win32 takes too; `/` counts as `\`.
 fn is_network(path: &str) -> bool {
-    let p = path.trim_start();
-    p.starts_with("\\\\") || p.starts_with("//") || p.starts_with("\\/") || p.starts_with("/\\")
+    let p = path.trim_start().replace('/', "\\");
+    p.starts_with(r"\\") || p.starts_with(r"\??\")
 }
 
 /// "Hihu backup 2026-11-24.json".
@@ -115,6 +117,12 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_with_a_bom_reads() {
+        let text = make(&Settings::default(), &Store::default(), 99).unwrap();
+        assert!(read(&format!("\u{feff}{text}")).is_ok());
+    }
+
+    #[test]
     fn a_backup_comes_back_whole() {
         let mut s = Settings::default();
         s.music_clock = !s.music_clock;
@@ -131,7 +139,7 @@ mod tests {
         assert_eq!(b.store.agenda.events[0].title, "Rapat");
         // A Shelf item on a network share doesn't come back with it.
         let mut st = Store::default();
-        st.shelf.add_paths(&["C:\\Users\\a\\x.png", "\\\\evil\\share\\y.png", "//evil/share/z.png"], 1);
+        st.shelf.add_paths(&["C:\\Users\\a\\x.png", "\\\\evil\\share\\y.png", "//evil/share/z.png", r"\??\UNC\server\share\a.png", "/??/UNC/server/share/a.png"], 1);
         let b = read(&make(&s, &st, 99).unwrap()).unwrap();
         assert_eq!(b.store.shelf.paths(), vec!["C:\\Users\\a\\x.png".to_string()]);
         assert!(read(r#"{"kind":"other"}"#).is_err());

@@ -1056,14 +1056,17 @@ impl App {
         }
     }
 
-    fn save_now(&mut self) {
+    /// Writes data.json; true only when it was written.
+    fn save_now(&mut self) -> bool {
         if !self.store_writable {
             pwarn!("data.json couldn't be read at start; not overwriting it");
-            return;
+            return false;
         }
         if let Err(e) = save_json_atomic(&paths::store_path(), &self.st.store) {
             pwarn!("saving data failed: {e}");
+            return false;
         }
+        true
     }
 }
 

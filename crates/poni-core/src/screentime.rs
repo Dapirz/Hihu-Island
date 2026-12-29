@@ -110,16 +110,17 @@ impl Usage {
     }
 
     /// Put `done`'s days into this history, then drop what's older than
-    /// `keep`. A day already there takes each app's longer time, so doing it
-    /// twice changes nothing and a stretch counted on a day already moved (a
-    /// clock set back) can't replace the whole day.
+    /// `keep`. A day already there takes each app's longer entry (time, name
+    /// and path), so doing it twice changes nothing and a stretch counted on a
+    /// day already moved (a clock set back) can't replace the whole day.
     pub fn merge(&mut self, done: &Usage, today: &str, keep: usize) {
         for (day, apps) in &done.days {
             let into = self.days.entry(day.clone()).or_default();
             for (key, a) in apps {
                 let have = into.entry(key.clone()).or_default();
-                let secs = have.secs.max(a.secs);
-                *have = AppTime { secs, ..a.clone() };
+                if a.secs >= have.secs {
+                    *have = a.clone();
+                }
             }
         }
         self.prune(today, keep);
@@ -362,6 +363,24 @@ mod tests {
         late.add(&nth(0), "a.exe", "A", "", 5);
         older.merge(&late, &nth(20), HISTORY_DAYS);
         assert_eq!(older.total(&nth(0)), 60);
+    }
+
+    #[test]
+    fn the_longer_entry_wins_whole() {
+        let entry = |u: &Usage| {
+            let a = &u.days[&nth(0)]["foo.exe"];
+            (a.secs, a.name.clone(), a.path.clone())
+        };
+        let mut older = Usage::default();
+        older.add(&nth(0), "foo.exe", "Foo App", "C:\\Program Files\\Foo\\foo.exe", 600);
+        let mut late = Usage::default();
+        late.add(&nth(0), "foo.exe", "Foo", "foo.exe", 5);
+        older.merge(&late, &nth(20), HISTORY_DAYS);
+        assert_eq!(entry(&older), (600, "Foo App".into(), "C:\\Program Files\\Foo\\foo.exe".into()));
+        let mut longer = Usage::default();
+        longer.add(&nth(0), "foo.exe", "Foo 2", "D:\\Foo\\foo.exe", 900);
+        older.merge(&longer, &nth(20), HISTORY_DAYS);
+        assert_eq!(entry(&older), (900, "Foo 2".into(), "D:\\Foo\\foo.exe".into()));
     }
 
     #[test]

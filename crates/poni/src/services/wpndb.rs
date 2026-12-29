@@ -263,14 +263,15 @@ fn same_package(a: &str, b: &str) -> bool {
 
 /// Whether a toast from `app_id` may open `uri`: [`shaped`], and either an
 /// [`ALLOWED`] scheme (any letter case) or the sender's own. One of its own
-/// may still not name a network path (two backslashes, written or
-/// percent-encoded).
+/// may still not name a network path (two backslashes or the NT prefix
+/// `\??\`, written or percent-encoded).
 fn may_open(uri: &str, app_id: &str, owner: impl FnOnce(&str) -> Option<String>) -> bool {
     let Some(scheme) = shaped(uri) else { return false };
     if ALLOWED.contains(&scheme.to_ascii_lowercase().as_str()) {
         return true;
     }
-    !percent_decode(uri).contains(r"\\") && owner(scheme).is_some_and(|o| same_package(&o, app_id))
+    let plain = percent_decode(uri);
+    !plain.contains(r"\\") && !plain.contains(r"\??\") && owner(scheme).is_some_and(|o| same_package(&o, app_id))
 }
 
 /// Notification `id`'s sender picture, decoded, if it has one on this PC.
@@ -359,7 +360,7 @@ mod tests {
     #[test]
     fn an_apps_own_scheme_may_not_name_a_network_path() {
         let snip = |_: &str| Some(SNIP_ID.to_string());
-        for bad in [r"ms-screensketch:edit?filePath=\\server\x.png", "ms-screensketch:edit?filePath=%5C%5Cserver%5Cx.png", r"ms-screensketch:edit?filePath=%5c\server"] {
+        for bad in [r"ms-screensketch:edit?filePath=\\server\x.png", "ms-screensketch:edit?filePath=%5C%5Cserver%5Cx.png", r"ms-screensketch:edit?filePath=%5c\server", r"ms-screensketch:edit?filePath=\??\UNC\server\x.png", "ms-screensketch:edit?filePath=%5C%3F%3F%5CUNC%5Cserver%5Cx.png"] {
             assert!(!may_open(bad, SNIP_ID, snip), "{bad}");
         }
         for ok in ["ms-screensketch:a%", "ms-screensketch:a%5", "ms-screensketch:a%zz%\u{e9}"] {

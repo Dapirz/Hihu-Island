@@ -117,19 +117,32 @@ impl App {
                 self.st.store = b.store;
                 self.settings_changed(&before);
                 self.save_settings();
-                self.save_now();
+                // saved_settings moves only when the write worked; a file that
+                // couldn't be read is never written, even if nothing differs.
+                let settings_saved = self.settings_writable && self.saved_settings == self.st.settings;
+                let data_saved = self.save_now();
                 // Put off for 10 minutes: they were for the old data's tasks.
                 self.snoozed.clear();
                 self.agenda_schedule();
                 let from = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if !self.store_writable {
-                    // data.json couldn't be read at start: the tasks and events
-                    // came back only for this run.
-                    pwarn!("backup: put back, but data.json can't be saved");
-                    format!("Put back from {from}, but the data couldn't be saved")
-                } else {
-                    pinfo!("backup: put back");
-                    format!("Put back from {from}; the old data is in \"{BEFORE_IMPORT}\"")
+                // What wasn't written came back only for this run.
+                match (settings_saved, data_saved) {
+                    (true, true) => {
+                        pinfo!("backup: put back");
+                        format!("Put back from {from}; the old data is in \"{BEFORE_IMPORT}\"")
+                    }
+                    (true, false) => {
+                        pwarn!("backup: put back, but data.json wasn't saved");
+                        format!("Put back from {from}, but the data couldn't be saved")
+                    }
+                    (false, true) => {
+                        pwarn!("backup: put back, but settings.json wasn't saved");
+                        format!("Put back from {from}, but the settings couldn't be saved")
+                    }
+                    (false, false) => {
+                        pwarn!("backup: put back, but neither file was saved");
+                        format!("Put back from {from}, but nothing could be saved")
+                    }
                 }
             }
         };

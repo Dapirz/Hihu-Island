@@ -44,20 +44,20 @@ pub enum Device {
     Microphone,
 }
 
-/// The stop event. The watcher and its thread each hold it, and it closes
-/// when the last of them lets go, so the handle is valid for as long as
-/// either can still use it (the thread may end by itself on an error while
-/// the watcher is still around, and the watcher may be dropped while the
-/// thread still waits on it).
-struct StopEvent(isize);
+/// An event closed when its last owner goes, so the handle is valid for as
+/// long as any of them can still use it. The stop event: the thread may end
+/// by itself on an error while the watcher is still around, and the watcher
+/// may be dropped while the thread still waits on it. The microphone's: a
+/// Core Audio callback may still be running after it was unregistered.
+struct OwnedEvent(isize);
 
-impl StopEvent {
+impl OwnedEvent {
     fn handle(&self) -> HANDLE {
         HANDLE(self.0 as *mut _)
     }
 }
 
-impl Drop for StopEvent {
+impl Drop for OwnedEvent {
     fn drop(&mut self) {
         unsafe {
             let _ = CloseHandle(self.handle());
@@ -67,13 +67,13 @@ impl Drop for StopEvent {
 
 /// The watcher; dropping it tells its thread to end.
 pub struct Camera {
-    stop: Arc<StopEvent>,
+    stop: Arc<OwnedEvent>,
 }
 
 impl Camera {
     pub fn start(sink: EventSink, device: Device) -> Option<Camera> {
         let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
-        let stop = Arc::new(StopEvent(stop.0 as isize));
+        let stop = Arc::new(OwnedEvent(stop.0 as isize));
         let name = if device == Device::Camera { "poni-camera" } else { "poni-mic" };
         let theirs = stop.clone();
         std::thread::Builder::new()
@@ -127,7 +127,7 @@ struct Tracker {
     using: Mutex<BTreeSet<u32>>,
     since: Instant,
     /// Set once the app dropped the watcher: nothing is sent after that.
-    stop: Arc<StopEvent>,
+    stop: Arc<OwnedEvent>,
 }
 
 /// What already uses the device when the watcher starts is the start, not
@@ -135,7 +135,7 @@ struct Tracker {
 const SETTLING: Duration = Duration::from_millis(1500);
 
 impl Tracker {
-    fn new(sink: EventSink, device: Device, stop: Arc<StopEvent>) -> Self {
+    fn new(sink: EventSink, device: Device, stop: Arc<OwnedEvent>) -> Self {
         Tracker { sink, device, using: Mutex::new(BTreeSet::new()), since: Instant::now(), stop }
     }
 
@@ -222,13 +222,13 @@ fn watch_camera(tracker: Tracker, stop: HANDLE) -> Result<()> {
 /// A capture session started, or one changed state: look again.
 #[implement(IAudioSessionNotification, IAudioSessionEvents)]
 struct Nudge {
-    changed: isize,
+    changed: Arc<OwnedEvent>,
 }
 
 impl Nudge {
     fn nudge(&self) {
         unsafe {
-            let _ = SetEvent(HANDLE(self.changed as *mut _));
+            let _ = SetEvent(self.changed.handle());
         }
     }
 }
@@ -271,13 +271,13 @@ impl IAudioSessionEvents_Impl for Nudge_Impl {
 /// watcher.
 #[implement(IMMNotificationClient)]
 struct DevicesChanged {
-    devices: isize,
+    devices: Arc<OwnedEvent>,
 }
 
 impl DevicesChanged {
     fn wake(&self) {
         unsafe {
-            let _ = SetEvent(HANDLE(self.devices as *mut _));
+            let _ = SetEvent(self.devices.handle());
         }
     }
 }
@@ -324,30 +324,18 @@ fn capture_managers(devices: &IMMDeviceEnumerator, new_sessions: &IAudioSessionN
 }
 
 fn watch_mic(tracker: Tracker, stop: HANDLE) -> Result<()> {
-    let changed = unsafe { CreateEventW(None, false, false, PCWSTR::null())? };
-    let done = match unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
-        Ok(devices_changed) => {
-            let done = watch_mic_with(&tracker, stop, changed, devices_changed);
-            unsafe {
-                let _ = CloseHandle(devices_changed);
-            }
-            done
-        }
-        Err(e) => Err(e),
-    };
-    unsafe {
-        let _ = CloseHandle(changed);
-    }
-    done
+    let changed = Arc::new(OwnedEvent(unsafe { CreateEventW(None, false, false, PCWSTR::null())? }.0 as isize));
+    let devices_changed = Arc::new(OwnedEvent(unsafe { CreateEventW(None, false, false, PCWSTR::null())? }.0 as isize));
+    watch_mic_with(&tracker, stop, &changed, &devices_changed)
 }
 
-fn watch_mic_with(tracker: &Tracker, stop: HANDLE, changed: HANDLE, devices_changed: HANDLE) -> Result<()> {
-    let nudge = Nudge { changed: changed.0 as isize };
+fn watch_mic_with(tracker: &Tracker, stop: HANDLE, changed: &Arc<OwnedEvent>, devices_changed: &Arc<OwnedEvent>) -> Result<()> {
+    let nudge = Nudge { changed: changed.clone() };
     let new_sessions: IAudioSessionNotification = nudge.into();
     let events: IAudioSessionEvents = new_sessions.cast()?;
     let devices: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
     // A recording device plugged in or removed later wakes the loop below.
-    let client: IMMNotificationClient = DevicesChanged { devices: devices_changed.0 as isize }.into();
+    let client: IMMNotificationClient = DevicesChanged { devices: devices_changed.clone() }.into();
     let client_registered = unsafe { devices.RegisterEndpointNotificationCallback(&client) }.is_ok();
     // Every recording device that's there now.
     let mut managers = capture_managers(&devices, &new_sessions).unwrap_or_default();
@@ -375,7 +363,7 @@ fn watch_mic_with(tracker: &Tracker, stop: HANDLE, changed: HANDLE, devices_chan
             }
         }
         tracker.update(active);
-        let r = unsafe { WaitForMultipleObjects(&[stop, changed, devices_changed], false, INFINITE) };
+        let r = unsafe { WaitForMultipleObjects(&[stop, changed.handle(), devices_changed.handle()], false, INFINITE) };
         if r == WAIT_EVENT(WAIT_OBJECT_0.0 + 2) {
             // The devices changed: forget the old ones and list them again.
             for s in watched.drain(..) {

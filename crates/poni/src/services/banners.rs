@@ -53,9 +53,13 @@ impl Banners {
     }
 
     /// Hide the pop-ups of exactly the apps in `want`: newly there ones are
-    /// hidden (what they had noted first), the rest get theirs back.
+    /// hidden (what they had noted first), the rest get theirs back. Nothing
+    /// is hidden unless the note of it is on disk: when it can't be written,
+    /// the pop-ups stay, and the next call tries again.
     pub fn set(&mut self, want: &BTreeSet<String>) {
         let (hide, back) = poni_core::notifications::banner_plan(&self.was, want);
+        // A note that may not be written: nothing new is hidden.
+        let hide = if self.writable { hide } else { Default::default() };
         if hide.is_empty() && back.is_empty() {
             return;
         }
@@ -75,22 +79,30 @@ impl Banners {
         }
         // Noted before anything is hidden: a copy that ends between the two
         // (a crash, a forced stop) still knows to put them back.
-        self.save();
-        for id in &newly {
-            write(id, Some(0));
+        if self.save() {
+            for id in &newly {
+                write(id, Some(0));
+            }
+        } else {
+            for id in &newly {
+                self.was.remove(id);
+            }
         }
         crate::pinfo!("notifications: Windows' pop-ups off for {} app(s)", self.was.len());
     }
 
-    fn save(&self) {
+    /// Write the note (none left: remove it); false when it isn't on disk.
+    fn save(&self) -> bool {
         if !self.writable {
-            return;
+            return false;
         }
         if self.was.is_empty() {
             let _ = std::fs::remove_file(&self.path);
         } else if let Err(e) = poni_core::store::save_json_atomic(&self.path, &self.was) {
             crate::pwarn!("notifications: can't note the pop-ups hidden ({e})");
+            return false;
         }
+        true
     }
 }
 
@@ -162,6 +174,21 @@ fn write(id: &str, v: Option<u32>) {
 
 #[cfg(test)]
 mod tests {
+    // `save` alone: `set` would reach the real registry.
+    #[test]
+    fn a_note_that_isn_t_on_disk_is_said_so() {
+        let file = std::env::temp_dir().join(format!("hihu-banners-test-{}", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        // A file where the folder should be: the write fails.
+        let mut b = super::Banners { was: Default::default(), path: file.join("banners.json"), writable: true };
+        assert!(b.save(), "nothing to note");
+        b.was.insert("App".into(), None);
+        assert!(!b.save(), "can't be written");
+        b.writable = false;
+        assert!(!b.save(), "may not be written");
+        let _ = std::fs::remove_file(&file);
+    }
+
     #[test]
     fn only_an_app_s_own_key_is_written() {
         assert!(super::id_ok("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"));
