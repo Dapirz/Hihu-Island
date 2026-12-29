@@ -1,7 +1,7 @@
 //! Which build this is, for the menu's About line and the tray tooltip:
 //! the version, plus where the build came from (build.rs fills these in).
 
-const REPO: &str = "https://github.com/Dapirz/oyen-aja";
+const REPO: &str = "https://github.com/Dapirz/Hihu-Island";
 /// The name people see. Hihu Island is a personal fork of Oyenza Studio.
 pub const APP_NAME: &str = "Hihu Island";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -29,8 +29,8 @@ mod tests {
 
     #[test]
     fn a_release_opens_its_notes_and_a_test_build_its_commit() {
-        assert_eq!(url("0.2.3", "release", "c7d77c8"), "https://github.com/Dapirz/oyen-aja/releases/tag/v0.2.3");
-        assert_eq!(url("0.2.3", "test", "c7d77c8"), "https://github.com/Dapirz/oyen-aja/commit/c7d77c8");
-        assert_eq!(url("0.2.3", "local", ""), "https://github.com/Dapirz/oyen-aja/releases");
+        assert_eq!(url("0.2.3", "release", "c7d77c8"), "https://github.com/Dapirz/Hihu-Island/releases/tag/v0.2.3");
+        assert_eq!(url("0.2.3", "test", "c7d77c8"), "https://github.com/Dapirz/Hihu-Island/commit/c7d77c8");
+        assert_eq!(url("0.2.3", "local", ""), "https://github.com/Dapirz/Hihu-Island/releases");
     }
 }

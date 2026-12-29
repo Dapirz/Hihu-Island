@@ -16,7 +16,7 @@ use crate::sha256;
 /// tried: this fork's own copies first, then Oyenza Studio's releases they
 /// were copied from (the same bytes; each file's size and SHA-256 are
 /// checked whichever one gives it).
-pub const RELEASES: [&str; 2] = ["https://github.com/Dapirz/oyen-aja/releases/download", "https://github.com/lucacadalora/oyenza-studio/releases/download"];
+pub const RELEASES: [&str; 2] = ["https://github.com/Dapirz/Hihu-Island/releases/download", "https://github.com/lucacadalora/oyenza-studio/releases/download"];
 
 /// One file an add-on downloads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(
             ja.urls(&ja.files[0]),
             [
-                "https://github.com/Dapirz/oyen-aja/releases/download/addon-ja-1/ja-readings.dic.zst",
+                "https://github.com/Dapirz/Hihu-Island/releases/download/addon-ja-1/ja-readings.dic.zst",
                 "https://github.com/lucacadalora/oyenza-studio/releases/download/addon-ja-1/ja-readings.dic.zst"
             ]
         );
@@ -439,7 +439,7 @@ mod tests {
         assert_eq!(
             a.urls(&a.files[1]),
             [
-                "https://github.com/Dapirz/oyen-aja/releases/download/addon-sholat-3/adzan.m4a",
+                "https://github.com/Dapirz/Hihu-Island/releases/download/addon-sholat-3/adzan.m4a",
                 "https://github.com/lucacadalora/oyenza-studio/releases/download/addon-sholat-3/adzan.m4a"
             ]
         );

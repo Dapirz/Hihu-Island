@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use pure::{duration_secs, is_fresh, lyrics_for, prune_victims, retry_delay, usable, CacheEntry};
 
 // LRCLIB asks apps to say who they are.
-const USER_AGENT: &str = concat!("HihuIsland/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Dapirz/oyen-aja)");
+const USER_AGENT: &str = concat!("HihuIsland/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Dapirz/Hihu-Island)");
 pub const SOURCE: &str = "LRCLIB";
 /// Minimum gap between two requests to LRCLIB.
 const MIN_GAP: Duration = Duration::from_secs(1);

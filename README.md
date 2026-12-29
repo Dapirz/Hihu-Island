@@ -26,7 +26,7 @@ Hihu Island is a personal fork of [Oyenza Studio](https://github.com/lucacadalor
 
 ## Download
 
-**[Hihu-Setup.exe](https://github.com/Dapirz/oyen-aja/releases/latest/download/Hihu-Setup.exe)**, under 5 MB, for 64-bit Windows 10 (2004 or newer) and 11. It installs for your account only, without admin rights, and uninstalls from Windows' own list of apps.
+**[Hihu-Setup.exe](https://github.com/Dapirz/Hihu-Island/releases/latest/download/Hihu-Setup.exe)**, under 5 MB, for 64-bit Windows 10 (2004 or newer) and 11. It installs for your account only, without admin rights, and uninstalls from Windows' own list of apps.
 
 - **Windows may warn you** (SmartScreen, "Windows protected your PC"), because Hihu Island isn't signed with a paid certificate. If you downloaded it from this page and want to go on: More info → Run anyway. You can also [build it yourself](#build).
 - **To open the island**, push the pointer against the top edge of the screen. Coming near, the island shrinks to a thin line to stay out of the way (Settings → Island → Make way for the pointer).

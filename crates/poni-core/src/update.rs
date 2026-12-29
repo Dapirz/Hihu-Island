@@ -3,7 +3,7 @@
 //! (`poni`'s `services::update` does), and nothing is ever downloaded or run.
 
 /// Where the newest release is asked for.
-pub const LATEST_URL: &str = "https://api.github.com/repos/Dapirz/oyen-aja/releases/latest";
+pub const LATEST_URL: &str = "https://api.github.com/repos/Dapirz/Hihu-Island/releases/latest";
 
 /// The check on opening the island asks this long after the last one.
 pub const CHECK_EVERY_S: i64 = 24 * 3600;
@@ -35,7 +35,7 @@ pub fn text(v: Version) -> String {
 
 /// The release's page, built here: no address from the answer is ever opened.
 pub fn release_url(v: Version) -> String {
-    format!("https://github.com/Dapirz/oyen-aja/releases/tag/v{}", text(v))
+    format!("https://github.com/Dapirz/Hihu-Island/releases/tag/v{}", text(v))
 }
 
 /// The version GitHub's "latest release" answer names. None for a draft, a
@@ -93,7 +93,7 @@ mod tests {
         assert_eq!(latest_from(answer("addon-ja-1", false, false).as_bytes()), None);
         assert_eq!(latest_from(br#"{"message":"Not Found"}"#), None);
         assert_eq!(latest_from(b"<html>"), None);
-        assert_eq!(release_url([1, 1, 0]), "https://github.com/Dapirz/oyen-aja/releases/tag/v1.1.0");
+        assert_eq!(release_url([1, 1, 0]), "https://github.com/Dapirz/Hihu-Island/releases/tag/v1.1.0");
     }
 
     #[test]

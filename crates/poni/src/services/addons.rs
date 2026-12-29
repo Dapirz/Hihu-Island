@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-const USER_AGENT: &str = concat!("HihuIsland/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Dapirz/oyen-aja)");
+const USER_AGENT: &str = concat!("HihuIsland/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Dapirz/Hihu-Island)");
 /// Budget for a small file: slow connections still bring 2 MB in this time.
 /// A bigger one gets more ([`file_timeout`]).
 const FILE_TIMEOUT: Duration = Duration::from_secs(180);

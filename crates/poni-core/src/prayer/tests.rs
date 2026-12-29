@@ -529,7 +529,7 @@ fn a_location_reads_the_squares_around_it() {
     assert_eq!(
         world::urls("near/55_-5"),
         [
-            "https://raw.githubusercontent.com/Dapirz/oyen-aja/main/site/places/1/near/55_-5.txt",
+            "https://raw.githubusercontent.com/Dapirz/Hihu-Island/main/site/places/1/near/55_-5.txt",
             "https://studio.oyenza.com/places/1/near/55_-5.txt"
         ]
     );

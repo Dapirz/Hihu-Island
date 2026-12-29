@@ -19,7 +19,7 @@ pub const ID_PREFIX: &str = "w:";
 /// `site/places/1/` as GitHub serves it, then Oyenza Studio's website it
 /// came from (the same files). A new format goes in a new folder, so copies
 /// that read this one keep working.
-pub const BASE_URLS: [&str; 2] = ["https://raw.githubusercontent.com/Dapirz/oyen-aja/main/site/places/1/", "https://studio.oyenza.com/places/1/"];
+pub const BASE_URLS: [&str; 2] = ["https://raw.githubusercontent.com/Dapirz/Hihu-Island/main/site/places/1/", "https://studio.oyenza.com/places/1/"];
 /// The squares of the `near/` files, in degrees.
 const SQUARE_DEG: f64 = 5.0;
 
