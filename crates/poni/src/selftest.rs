@@ -63,7 +63,7 @@ use crate::png;
 use crate::state::{
     AppState, CityFile, Hud, HudKind, InlineAction, Locate, LyricsState, LyricsStatus, MediaSession, Notice, NoticeAction,
     PowerState, PrayerState, VolumeState, ScreenOld, ScreenView};
-use crate::ui::wid;
+use crate::ui::{wid, WidgetId};
 use poni_core::addons::{Status as AddonStatus, JAPANESE_READINGS, PRAYER_TIMES, SCRIPT_READER};
 use poni_core::notifications::NotificationSettings;
 use poni_core::agenda::{Due, Every};
@@ -74,6 +74,7 @@ use poni_core::prayer::{PlaceList, World};
 use poni_core::pomodoro::{Phase as PomoPhase, RunState};
 use poni_core::settings::{AuroraColour, IdleBattery, IdleStyle, PrayerFollow, Theme, EXPANDED_WIDTH_MIN};
 use poni_core::shelf::ShelfItem;
+use poni_core::stopwatch::step_timer;
 use poni_core::timeline::Timeline;
 use serde::Serialize;
 use std::cell::Cell;
@@ -506,6 +507,7 @@ enum Scene {
     /// Tasks: a task's date picker open, a time, a reminder and a weekly repeat chosen.
     TaskDuePicker,
     /// Today with Tasks on the calendar: a weekly task marks every week.
+    TodayLightAccent,
     TodayRepeat,
     /// Half a minute after Ashar's adzan: its iqomah counting down on the closed island.
     PrayerIqomah,
@@ -717,6 +719,14 @@ fn header_buttons(app: &App) -> Check {
     check("header-buttons", ok, format!("pin {}, gear {}, bell {} (wanted {bell})", has("pin"), has(crate::pages::GEAR_ID), has("header.bell")))
 }
 
+/// The gear is lit on Settings only, the bell on Notifications only.
+fn header_lit(app: &App) -> Check {
+    let (gear, bell) = app.st.ui.header_lit;
+    let want = |p: PageKind| if app.st.page == p { 1.0 } else { 0.0 };
+    let ok = gear == want(PageKind::Settings) && bell == want(PageKind::Notifications);
+    check("header-lit", ok, format!("{:?}: gear {gear:.2}, bell {bell:.2}", app.st.page))
+}
+
 /// Off the middle, the island is whole on the screen: dragged, where the
 /// drag took it; open at the right edge, grown away from the edge.
 fn on_screen_check(app: &App, scene: Scene) -> Check {
@@ -750,7 +760,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 135] = [
+const SCENES: [Scene; 136] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -835,6 +845,8 @@ const SCENES: [Scene; 135] = [
     Scene::LyricsBrowse,
     Scene::TaskDuePicker,
     Scene::TodayRepeat,
+    // Today under a light Windows accent.
+    Scene::TodayLightAccent,
     // The iqomah's countdown after an adzan: alone, under a song, and a
     // message's card in its row's place.
     Scene::PrayerIqomah,
@@ -1016,6 +1028,7 @@ impl Scene {
             Scene::LyricsBrowse => "page-media-lyrics-scrolled".into(),
             Scene::TaskDuePicker => "page-tasks-due-picker".into(),
             Scene::TodayRepeat => "page-today-weekly-task".into(),
+            Scene::TodayLightAccent => "page-today-light-accent".into(),
             Scene::PrayerIqomah => "prayer-iqomah".into(),
             Scene::IqomahMusic => "prayer-iqomah-music".into(),
             Scene::IqomahMessage => "prayer-iqomah-message".into(),
@@ -1093,7 +1106,7 @@ impl Scene {
             Scene::NotifyAsk | Scene::NotifyNoPackage | Scene::NotifyDnd => Some(PageKind::Notifications),
             Scene::IslandOpenAtEdge | Scene::LyricsOther | Scene::LyricsOtherLooking | Scene::LyricsBrowse => Some(PageKind::Media),
             Scene::TaskDuePicker | Scene::TaskDueWidest => Some(PageKind::Tasks),
-            Scene::TodayRepeat | Scene::TodayWidest | Scene::TodayMonths | Scene::TodayTyping => Some(PageKind::Today),
+            Scene::TodayRepeat | Scene::TodayLightAccent | Scene::TodayWidest | Scene::TodayMonths | Scene::TodayTyping => Some(PageKind::Today),
             Scene::HeaderFull => Some(PageKind::Screentime),
             Scene::ClipPictures | Scene::ClipPicturesEnd | Scene::ClipEmpty => Some(PageKind::Clipboard),
             Scene::KaraokePage => Some(PageKind::Media),
@@ -2019,6 +2032,8 @@ impl SelfTest {
                 // General scrolled to Alarm; About with a newer release known.
                 list.push((crate::settings_window::Section::General, false, "-alarm"));
                 list.push((crate::settings_window::Section::About, false, "-update"));
+                // A search typed, light: the field, its caret and clear button.
+                list.push((crate::settings_window::Section::General, true, "-search"));
                 // Prayer times has a section only while its add-on is on: as it is then.
                 let prayer = crate::settings_window::Section::Prayer;
                 if !list.contains(&(prayer, false, "")) {
@@ -2062,7 +2077,16 @@ impl SelfTest {
                         if section == screen {
                             app.st.addons.insert(poni_core::addons::SCREEN_TIME.id, AddonStatus::Ready);
                         }
+                        let keys_was = app.st.ui.settings_keys;
+                        if custom == "-search" {
+                            app.st.ui.settings_search = "lock".into();
+                            app.st.ui.settings_keys = true;
+                        }
                         let (w, h, px) = app.selftest_settings_shot(section, light);
+                        if custom == "-search" {
+                            app.st.ui.settings_search.clear();
+                            app.st.ui.settings_keys = keys_was;
+                        }
                         if section == screen {
                             match screen_was {
                                 Some(a) => app.st.addons.insert(poni_core::addons::SCREEN_TIME.id, a),
@@ -2322,10 +2346,10 @@ impl SelfTest {
     }
 
     /// Two quick presses (the second a double-click's): Screen time's chevron
-    /// goes back two weeks, a button that doesn't repeat (Today's next month)
+    /// goes back two weeks and steppers count both; a toggle (the header's pin)
     /// acts once.
     fn repeat_checks(&mut self, app: &mut App) {
-        let twice = |app: &mut App, id: &'static str| {
+        let twice = |app: &mut App, id: WidgetId| {
             // The island open and at rest, so the button is where it's drawn.
             let t = Instant::now();
             while t.elapsed().as_secs_f64() < 3.0 {
@@ -2335,7 +2359,7 @@ impl SelfTest {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(16));
             }
-            let Some(at) = app.selftest_hit_center(wid(id)) else { return };
+            let Some(at) = app.selftest_hit_center(id) else { return };
             // The pointer over it: a release elsewhere would close the island.
             app.selftest_hover(Some(at));
             app.selftest_press(at);
@@ -2345,17 +2369,34 @@ impl SelfTest {
             app.selftest_hover(None);
         };
         self.apply(app, Scene::ScreenCompare);
-        twice(app, "screen.prev");
+        twice(app, wid("screen.prev"));
         let view = app.st.ui.screen_view;
         self.checks.push(check("quick-clicks-repeat", view == ScreenView::Week(2), format!("{view:?} after two quick presses")));
         self.apply(app, Scene::Page(PageKind::Today));
         app.st.ui.cal_month = None;
         let (y, m) = (app.st.local.year, app.st.local.month);
-        let next = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
-        twice(app, "today.next");
+        let next = if m >= 11 { (y + 1, m - 10) } else { (y, m + 2) };
+        twice(app, wid("today.next"));
         let month = app.st.ui.cal_month;
-        self.checks.push(check("quick-clicks-once", month == Some(next), format!("{month:?} after two quick presses, want {next:?}")));
+        self.checks.push(check("quick-clicks-month", month == Some(next), format!("{month:?} after two quick presses, want {next:?}")));
         app.st.ui.cal_month = None;
+        self.apply(app, Scene::TimerIdle);
+        let len = app.st.store.timer_min;
+        let want = step_timer(step_timer(len, false, 1), false, 1);
+        twice(app, crate::ui::wid_n("focus.timer.plus", 0));
+        let got = app.st.store.timer_min;
+        self.checks.push(check("quick-clicks-stepper", got == want, format!("{got} min after two quick presses from {len}, want {want}")));
+        // A toggle still takes a double-click as one.
+        let was = app.st.pinned;
+        twice(app, wid("pin"));
+        let pinned = app.st.pinned;
+        self.checks.push(check("quick-clicks-once", pinned != was, format!("pinned {pinned} after two quick presses, was {was}")));
+        if let Some(at) = app.selftest_hit_center(wid("pin")).filter(|_| pinned != was) {
+            app.selftest_hover(Some(at));
+            app.selftest_press(at);
+            app.selftest_frame();
+            app.selftest_hover(None);
+        }
     }
 
     /// The open island's easing: after a day change on Screen time, a month
@@ -2595,14 +2636,16 @@ impl SelfTest {
             Scene::IdleStatus | Scene::IdleStatusDot => IdleStyle::Status,
             _ => IdleStyle::Clock,
         };
-        if st.settings.theme != self.theme {
-            st.settings.theme = self.theme;
-            st.accent = match self.theme {
-                // Diorama's own, as the app keeps it (`theme_accent`).
-                Theme::Diorama => poni_core::look::DIORAMA_ACCENT,
-                _ => palette::BLUE,
-            };
-        }
+        st.settings.theme = self.theme;
+        st.accent = match self.theme {
+            // Diorama's own, as the app keeps it (`theme_accent`).
+            Theme::Diorama => poni_core::look::DIORAMA_ACCENT,
+            // A light Windows accent (a pink), in its one scene.
+            _ if scene == Scene::TodayLightAccent => Color::rgba(219.0 / 255.0, 153.0 / 255.0, 230.0 / 255.0, 1.0),
+            // An accent stood in for Windows' (PONI_ACCENT): as the app keeps it.
+            _ if std::env::var_os("PONI_ACCENT").is_some() => crate::app::theme_accent(self.theme),
+            _ => palette::BLUE,
+        };
         // Diorama's glass ball rests where the time has it in every picture:
         // it would roll in as the theme is picked, and across if the sun
         // set or rose during the run.
@@ -2690,6 +2733,9 @@ impl SelfTest {
         };
         // A weekly task on Today's calendar, there only in its scene.
         let weekly = scene == Scene::TodayRepeat;
+        // Today under a light accent has the task too, for the dot under its date.
+        let light = scene == Scene::TodayLightAccent;
+        let weekly = weekly || light;
         st.settings.cal_tasks = weekly || today_wide;
         // The privacy dots, with the camera and the microphone in use.
         let camera = matches!(scene, Scene::PrivacyDot | Scene::GlowMusicDots | Scene::CardMusicDot | Scene::IdleDots | Scene::VolumeDots);
@@ -2800,7 +2846,7 @@ impl SelfTest {
         };
         // Add-ons: what the page shows (settings stay as they are, so the worker downloads nothing).
         let addon = match scene {
-            Scene::AddonsDownloading => AddonStatus::Downloading { done: 1_300_000, total: PRAYER_TIMES.size() },
+            Scene::AddonsDownloading => AddonStatus::Downloading { done: 400_000, total: PRAYER_TIMES.size() },
             Scene::AddonsOn => AddonStatus::Ready,
             Scene::AddonsOffline => AddonStatus::Waiting,
             Scene::AddonsFailed => AddonStatus::Failed,
@@ -2808,6 +2854,9 @@ impl SelfTest {
         };
         st.addons.insert(PRAYER_TIMES.id, addon);
         let ja = match scene {
+            // The longest name with the longest lines.
+            Scene::AddonsOffline => AddonStatus::Waiting,
+            Scene::AddonsFailed => AddonStatus::Failed,
             Scene::JaGetting => AddonStatus::Downloading { done: 1_700_000, total: JAPANESE_READINGS.size() },
             _ => AddonStatus::Off,
         };
@@ -3639,6 +3688,11 @@ impl SelfTest {
         if scene.expanded() {
             checks.push(buttons_apart(app));
             checks.push(header_buttons(app));
+            checks.push(header_lit(app));
+        }
+        if scene.page() == Some(PageKind::Addons) {
+            let cut = crate::pages::addons::cut_rows();
+            checks.push(check("addons-whole", cut.is_empty(), format!("cut: {cut:?}")));
         }
         if matches!(scene, Scene::TodayWidest | Scene::TodayMonths | Scene::TodayTyping) {
             let ids = ["today.time.minus", "today.time.plus", "today.every.minus", "today.every.plus"];

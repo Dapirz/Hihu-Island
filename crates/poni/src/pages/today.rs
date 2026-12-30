@@ -54,8 +54,8 @@ const HIJRI_SHORT: [&str; 12] = ["Muharram", "Safar", "R. Awal", "R. Akhir", "J.
 /// Weekday initials from Monday.
 const INITIALS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 /// A red date's red, and a cuti bersama's.
-const RED: Color = Color::hex(0xFF6B61);
-const LEAVE: Color = Color::hex(0xE8A29C);
+const RED: Color = palette::HOLIDAY;
+const LEAVE: Color = palette::LEAVE;
 
 pub fn height(_st: &AppState) -> f32 {
     HEIGHT
@@ -100,10 +100,10 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
 fn draw_month(ui: &mut Ui, st: &mut AppState, r: Rect, cell_w: f32, (y, m): (i32, u8), today: (i32, u8, u8), picked: (i32, u8, u8)) {
     let arrow = |i: f32| Rect::new(r.right() - (2.0 - i) * 26.0, r.y, 24.0, 24.0);
     let mut go = 0;
-    if ui.icon_button(wid("today.prev"), arrow(0.0), Icon::ChevronLeft, palette::TEXT_DIM, 16.0).clicked {
+    if ui.repeat_icon_button(wid("today.prev"), arrow(0.0), Icon::ChevronLeft, palette::TEXT_DIM, 16.0).clicked {
         go = -1;
     }
-    if ui.icon_button(wid("today.next"), arrow(1.0), Icon::ChevronRight, palette::TEXT_DIM, 16.0).clicked {
+    if ui.repeat_icon_button(wid("today.next"), arrow(1.0), Icon::ChevronRight, palette::TEXT_DIM, 16.0).clicked {
         go = 1;
     }
     if go != 0 {
@@ -230,19 +230,19 @@ fn month_grid(ui: &mut Ui, st: &mut AppState, r: Rect, cell_w: f32, (y, m): (i32
         let num_r = if marked.is_some() { Rect::new(cell.x, cell.y - 4.0, cell.w, cell.h) } else { cell };
         if day == today_n {
             ui.c.fill_circle(c, radius, st.accent);
-            ui.c.text(&dd.to_string(), num_r, &num.weight(Weight::Bold).color(palette::ON_ACCENT));
+            ui.c.text(&dd.to_string(), num_r, &num.weight(Weight::Bold).color(ui.c.ink_on(st.accent)));
         } else {
             ui.c.text(&dd.to_string(), num_r, &num.color(ink));
         }
         if let Some(hijri) = marked {
             let day_no = hijri.day.to_string();
             let name = if hijri.day == 1 { HIJRI_SHORT[(hijri.month.clamp(1, 12) - 1) as usize] } else { day_no.as_str() };
-            let color = if day == today_n { palette::ON_ACCENT } else if inside { st.accent } else { st.accent.mul_alpha(0.4) };
+            let color = if day == today_n { ui.c.ink_on(st.accent) } else if inside { st.accent } else { st.accent.mul_alpha(0.4) };
             ui.c.text(name, Rect::new(cell.x - 8.0, cell.bottom() - 11.0, cell.w + 16.0, 10.0), &mark_st.color(color));
         }
         let task_due = st.calendar_tasks() && st.store.tasks.tasks.iter().any(|t| !t.done && t.due.is_some_and(|x| x.falls_on(dy, dm, dd)));
         if (task_due || !st.store.agenda.on(dy, dm, dd).is_empty()) && marked.is_none() {
-            let dot = if day == today_n { palette::ON_ACCENT } else { st.accent };
+            let dot = if day == today_n { ui.c.ink_on(st.accent) } else { st.accent };
             ui.c.fill_circle(Point::new(c.x, cell.bottom() - 3.0), 1.8, dot);
         }
     }
@@ -496,10 +496,10 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
         let n = every.count();
         let minus = Rect::new(pill.right() + 2.0, every_y + 3.0, 22.0, 22.0);
         let plus = Rect::new(minus.right(), every_y + 3.0, 22.0, 22.0);
-        if ui.icon_button(wid("today.every.minus"), minus, Icon::Minus, palette::TEXT_DIM, 11.0).clicked {
+        if ui.repeat_icon_button(wid("today.every.minus"), minus, Icon::Minus, palette::TEXT_DIM, 11.0).clicked {
             st.ui.cal_every = every.with_count(n.saturating_sub(1));
         }
-        if ui.icon_button(wid("today.every.plus"), plus, Icon::Plus, palette::TEXT_DIM, 11.0).clicked {
+        if ui.repeat_icon_button(wid("today.every.plus"), plus, Icon::Plus, palette::TEXT_DIM, 11.0).clicked {
             st.ui.cal_every = every.with_count(n + 1);
         }
     }
@@ -593,10 +593,10 @@ fn draw_time_picker(ui: &mut Ui, st: &mut AppState, x: f32, y: f32, icon: bool) 
     let mut step = 0;
     let minus = Rect::new(r.right() + 2.0, y + 3.0, 22.0, 22.0);
     let plus = Rect::new(minus.right(), y + 3.0, 22.0, 22.0);
-    if ui.icon_button(wid("today.time.minus"), minus, Icon::Minus, palette::TEXT_DIM, 11.0).clicked {
+    if ui.repeat_icon_button(wid("today.time.minus"), minus, Icon::Minus, palette::TEXT_DIM, 11.0).clicked {
         step = -1;
     }
-    if ui.icon_button(wid("today.time.plus"), plus, Icon::Plus, palette::TEXT_DIM, 11.0).clicked {
+    if ui.repeat_icon_button(wid("today.time.plus"), plus, Icon::Plus, palette::TEXT_DIM, 11.0).clicked {
         step = 1;
     }
     let wheel = ui.wheel_in(Rect::new(r.x, r.y, plus.right() - r.x, r.h));

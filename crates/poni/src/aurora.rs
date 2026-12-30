@@ -68,7 +68,7 @@ fn srgb(v: f32) -> f32 {
 
 /// WCAG's relative luminance.
 pub fn relative_luminance(c: Color) -> f32 {
-    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    c.rel_luminance()
 }
 
 /// The deep shade of a cover's colour.

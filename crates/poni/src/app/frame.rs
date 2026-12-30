@@ -317,11 +317,11 @@ impl App {
             let small = !matches!(mode, Mode::Expanded(_));
             let (light, p, moving) = self.glass.frame(body, geom.r, SHOULDER, small, now, dt, scale, &mut self.gfx);
             glass_moving = moving;
-            self.gfx.set_look(poni_core::look::glass(light));
+            self.gfx.set_look(poni_core::look::glass(light), self.st.accent);
             self.gfx.prepare_glass(&p, canvas_px);
             Some(p)
         } else {
-            self.gfx.set_look(pill::look(&self.st));
+            self.gfx.set_look(pill::look(&self.st), self.st.accent);
             None
         };
         // What pages fade into: the body's colour as it is painted below

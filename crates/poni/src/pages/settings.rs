@@ -56,6 +56,8 @@ const SWITCH_W: f32 = 30.0;
 const ADVANCED_ICON: f32 = 15.0;
 const SWITCH_H: f32 = 18.0;
 const KNOB_INSET: f32 = 2.0;
+/// Below this contrast a white knob is lost on the accent's track.
+const KNOB_CONTRAST: f32 = 1.8;
 
 // Glass: on Windows from a copy of the screen, on a Mac macOS's own glass.
 const THEMES: [(Theme, &str); 7] = [
@@ -194,7 +196,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
                 }
                 Row::Fullscreen => {
                     let sel = FULLSCREEN.iter().position(|f| f.0 == st.settings.hide_in_fullscreen).unwrap_or(0);
-                    if let Some(i) = choice_row(ui, row, "In full-screen apps", "settings.fullscreen", &FULLSCREEN.map(|f| f.1), sel) {
+                    if let Some(i) = choice_row(ui, row, "Full screen", "settings.fullscreen", &FULLSCREEN.map(|f| f.1), sel) {
                         st.settings.hide_in_fullscreen = FULLSCREEN[i].0;
                         st.cmd(Command::SaveSettings);
                     }
@@ -373,7 +375,13 @@ pub(crate) fn draw_switch(c: &mut crate::gfx::Canvas, r: Rect, k: f32, accent: C
     let d = r.h - 2.0 * KNOB_INSET;
     let x0 = r.x + KNOB_INSET + d / 2.0;
     let x1 = r.right() - KNOB_INSET - d / 2.0;
-    c.fill_circle(Point::new(x0 + (x1 - x0) * k, r.center().y), d / 2.0, palette::ON_ACCENT);
+    let knob = Point::new(x0 + (x1 - x0) * k, r.center().y);
+    c.fill_circle(knob, d / 2.0, palette::ON_ACCENT);
+    // On a very light accent (yellow, cream) the knob turns dark as it gets
+    // there, as Windows' own switches do.
+    if k > 0.0 && c.painted(accent).contrast(Color::white(1.0)) < KNOB_CONTRAST {
+        c.fill_circle(knob, d / 2.0, palette::ON_ACCENT_DARK.mul_alpha(k));
+    }
 }
 
 #[cfg(test)]

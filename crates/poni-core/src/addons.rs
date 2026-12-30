@@ -122,7 +122,7 @@ impl Addon {
 pub const PRAYER_TIMES: Addon = Addon {
     id: "sholat",
     title: "Prayer times",
-    blurb: "Today's times for your city and a reminder in the island.",
+    blurb: "Prayer times and reminders.",
     tag: "addon-sholat-3",
     on_by_default: false,
     files: &[
@@ -146,7 +146,7 @@ pub const JA_READINGS_FILE: &str = "ja-readings.dic.zst";
 pub const JAPANESE_READINGS: Addon = Addon {
     id: "ja",
     title: "Japanese readings",
-    blurb: "Romaji under kanji in Japanese lyrics, where Windows can't read them.",
+    blurb: "Romaji under kanji.",
     tag: "addon-ja-1",
     on_by_default: false,
     files: &[
@@ -161,7 +161,7 @@ pub const JAPANESE_READINGS: Addon = Addon {
 pub const SCRIPT_READER: Addon = Addon {
     id: "script",
     title: "Script reader",
-    blurb: "A teleprompter under your webcam, left out of screen shares.",
+    blurb: "A teleprompter by your webcam.",
     tag: "",
     files: &[],
     on_by_default: false,
@@ -174,7 +174,7 @@ pub const SCRIPT_READER: Addon = Addon {
 pub const CLIPBOARD: Addon = Addon {
     id: "clipboard",
     title: "Clipboard history",
-    blurb: "Copied text and pictures, one click to copy again.",
+    blurb: "Copied text and pictures.",
     tag: "",
     files: &[],
     on_by_default: false,
@@ -186,7 +186,7 @@ pub const CLIPBOARD: Addon = Addon {
 pub const SCREEN_TIME: Addon = Addon {
     id: "screentime",
     title: "Screen time",
-    blurb: "How long each app was in front, day by day and by the week.",
+    blurb: "Time spent in each app.",
     tag: "",
     files: &[],
     on_by_default: false,
@@ -209,7 +209,7 @@ pub const PING: Addon = Addon {
 pub const NET_SPEED: Addon = Addon {
     id: "netspeed",
     title: "Net speed",
-    blurb: "Download and upload speed every second, by the clock.",
+    blurb: "Download and upload speed, by the clock.",
     tag: "",
     files: &[],
     on_by_default: false,
@@ -232,7 +232,7 @@ pub const TASKS: Addon = Addon {
 pub const FOCUS: Addon = Addon {
     id: "focus",
     title: "Focus",
-    blurb: "A Pomodoro timer, a free timer and a stopwatch, shown on the island.",
+    blurb: "Pomodoro, timer and stopwatch.",
     tag: "",
     files: &[],
     on_by_default: true,
@@ -312,10 +312,10 @@ impl Status {
             Status::Off => addon.blurb.to_string(),
             Status::Checking => format!("Checking its files on {here}"),
             Status::Downloading { done, total } => format!("Downloading · {} of {}", fmt_bytes(done), fmt_bytes(total)),
-            Status::Waiting => "No internet. It downloads by itself once you're back online.".to_string(),
+            Status::Waiting => "No internet. Downloads when back online.".to_string(),
             Status::Ready if !addon.downloads() => "On".to_string(),
             Status::Ready => format!("On · {} on {here}", fmt_bytes(addon.size())),
-            Status::Failed => "The download didn't come through right. Switch it off and on to try again.".to_string(),
+            Status::Failed => "Download failed. Switch off and on.".to_string(),
             Status::Unpinned => "This version can't get its files yet, so it stays off.".to_string(),
         }
     }

@@ -203,7 +203,10 @@ fn draw_notice(ui: &mut Ui, st: &AppState, n: &Notice, body: Rect) {
     let cy = lay.center().y;
     let c = Point::new(lay.x + h / 2.0, cy);
     ui.c.fill_circle(c, DISC / 2.0, n.color);
-    ui.c.icon(n.icon, Rect::from_center(c, GLYPH, GLYPH), ink_on(n.color));
+    // Our own notices are in the accent; an app's colour and a sound's keep
+    // the ink they were made for.
+    let glyph = if n.color == st.accent { ui.c.ink_on(n.color) } else { ink_on(n.color) };
+    ui.c.icon(n.icon, Rect::from_center(c, GLYPH, GLYPH), glyph);
 
     let inset = h / 2.0 - PILL_SMALL / 2.0;
     let act = act.map(|(a, label, icon, color, w)| (a, label, icon, color, Rect::new(lay.right() - inset - w, cy - PILL_SMALL / 2.0, w, PILL_SMALL)));

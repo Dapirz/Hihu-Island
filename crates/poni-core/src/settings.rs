@@ -643,7 +643,8 @@ pub struct PrayerSettings {
     pub syuruq: bool,
     /// And this many minutes before it (0 = only at sunrise).
     pub syuruq_before_min: u32,
-    /// Pause music that is playing when the adzan starts (it stays paused).
+    /// Pause music that is playing at a prayer's time, with Adzan or Tone
+    /// (it stays paused).
     pub pause_music: bool,
     /// Kemenag's times and calendar, or Muhammadiyah's.
     pub follow: PrayerFollow,

@@ -154,7 +154,9 @@ Add a `PageKind` variant in `pages/mod.rs` (`ALL`, `key`, `title`, `icon`, `cont
 needs its case in `tick`, which leaves the page when the add-on goes off.
 
 * Immediate mode: `ui.button(id, rect) -> Resp`; ids from `wid` / `wid_n`, unique per
-  frame. Also `icon_button`, `pill`, `progress_bar`, `text_input_row`, `wheel_in`.
+  frame. Also `icon_button`, `pill`, `progress_bar`, `text_input_row`, `wheel_in`. A button
+  pressed several times in a row (a stepper, a month arrow) is `repeat_button` or
+  `repeat_icon_button`, or the second press of a double-click is dropped.
 * Draw with `ui.c` (a `Canvas`); text through `TextStyle` (sizes in `gfx::ts`, nothing
   under 11); colours from `poni_core::geom::palette`, `st.accent`, `st.media_accent()`.
 * Side effects go through `st.cmd`, `st.media_cmd`, `st.save`, `st.chime`, `st.notify`.
@@ -276,6 +278,8 @@ writes a screenshot of each and `report.json` with layout and frame-time checks;
 mutex, so it can run beside the installed copy. `PONI_SELFTEST_*` variables pick the theme, page width,
 DPI, lyrics language and more (the top of `selftest.rs`). `tools/selftest_diff.py` compares
 two runs pixel by pixel.
+
+For testing, `PONI_ACCENT=RRGGBB` stands in for Windows' accent colour (the app and the self-test).
 
 ## Building and installing
 

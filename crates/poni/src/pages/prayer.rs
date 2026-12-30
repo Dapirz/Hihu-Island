@@ -600,11 +600,12 @@ fn follow_row(ui: &mut Ui, st: &mut AppState, r: Rect) {
         st.cmd(Command::SaveSettings);
     }
     let note = match st.settings.prayer.follow {
-        PrayerFollow::Kemenag => "Kemenag's times, the isbat's dates",
-        PrayerFollow::Muhammadiyah => "Majelis Tarjih's times, KHGT dates",
+        PrayerFollow::Kemenag => "Isbat's dates",
+        PrayerFollow::Muhammadiyah => "KHGT dates",
     };
     let nx = px + super::settings::picker_width(ui, &names) + 12.0;
-    if nx + 120.0 < r.right() {
+    // Only where it fits whole.
+    if nx + ui.c.measure(note, &TextStyle::footnote(), 400.0).0 <= r.right() {
         ui.c.text(note, Rect::new(nx, r.y, r.right() - nx, r.h), &TextStyle::footnote().color(palette::TEXT_DIM));
     }
 }

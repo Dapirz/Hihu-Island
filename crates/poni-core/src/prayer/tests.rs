@@ -835,3 +835,16 @@ fn the_times_follow_the_persons_own_point() {
     assert_eq!(day_times(&west, day).unwrap().dzuhur - at_city.dzuhur, 60);
     assert_eq!(Site { lng: city.lng, ..west }, city);
 }
+
+#[test]
+fn music_pauses_at_a_prayers_time_only_when_something_is_heard() {
+    use crate::settings::PrayerSound::{Adzan, Silent, Tone};
+    assert!(pauses_music(Adzan, true, true));
+    assert!(pauses_music(Tone, true, true));
+    // Silent (also a late or hidden moment), switched off, nothing playing.
+    assert!(!pauses_music(Silent, true, true));
+    assert!(!pauses_music(Adzan, false, true));
+    assert!(!pauses_music(Tone, false, true));
+    assert!(!pauses_music(Adzan, true, false));
+    assert!(!pauses_music(Tone, true, false));
+}

@@ -578,10 +578,10 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
     let at = y * 12 + i32::from(m) - 1;
     let arrow = |i: f32| Rect::new(grid.right() - (2.0 - i) * 24.0, grid.y, 22.0, 22.0);
     let mut go = 0;
-    if at > ty * 12 + i32::from(tm) - 1 && ui.icon_button(wid("tasks.pick.prev"), arrow(0.0), Icon::ChevronLeft, palette::TEXT_DIM, 14.0).clicked {
+    if at > ty * 12 + i32::from(tm) - 1 && ui.repeat_icon_button(wid("tasks.pick.prev"), arrow(0.0), Icon::ChevronLeft, palette::TEXT_DIM, 14.0).clicked {
         go = -1;
     }
-    if at < ly * 12 + i32::from(lm) - 1 && ui.icon_button(wid("tasks.pick.next"), arrow(1.0), Icon::ChevronRight, palette::TEXT_DIM, 14.0).clicked {
+    if at < ly * 12 + i32::from(lm) - 1 && ui.repeat_icon_button(wid("tasks.pick.next"), arrow(1.0), Icon::ChevronRight, palette::TEXT_DIM, 14.0).clicked {
         go = 1;
     }
     if go != 0 {
@@ -624,7 +624,7 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
         }
         if Some(day) == picked {
             ui.c.fill_circle(cell.center(), radius, st.accent);
-            ui.c.text(&dd.to_string(), cell, &num.weight(Weight::Bold).color(palette::ON_ACCENT));
+            ui.c.text(&dd.to_string(), cell, &num.weight(Weight::Bold).color(ui.c.ink_on(st.accent)));
         } else {
             if day == today {
                 ui.c.stroke_circle(cell.center(), radius, st.accent, 1.5);
@@ -673,10 +673,10 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
         let minus = Rect::new(tr.right() + 2.0, tr.y + 3.0, 22.0, 22.0);
         let plus = Rect::new(minus.right(), tr.y + 3.0, 22.0, 22.0);
         let mut step = 0;
-        if ui.icon_button(wid("tasks.pick.time.minus"), minus, Icon::Minus, palette::TEXT_DIM, 11.0).clicked {
+        if ui.repeat_icon_button(wid("tasks.pick.time.minus"), minus, Icon::Minus, palette::TEXT_DIM, 11.0).clicked {
             step = -1;
         }
-        if ui.icon_button(wid("tasks.pick.time.plus"), plus, Icon::Plus, palette::TEXT_DIM, 11.0).clicked {
+        if ui.repeat_icon_button(wid("tasks.pick.time.plus"), plus, Icon::Plus, palette::TEXT_DIM, 11.0).clicked {
             step = 1;
         }
         let wheel = ui.wheel_in(Rect::new(tr.x, tr.y, plus.right() - tr.x, tr.h));
@@ -718,10 +718,10 @@ fn draw_due_picker(ui: &mut Ui, st: &mut AppState, r: Rect, today: i64, (y, m): 
         let n = every.count();
         let minus = Rect::new(er.right() + 2.0, er.y + 3.0, 22.0, 22.0);
         let plus = Rect::new(minus.right(), er.y + 3.0, 22.0, 22.0);
-        if ui.icon_button(wid("tasks.pick.every.minus"), minus, Icon::Minus, palette::TEXT_DIM, 11.0).clicked {
+        if ui.repeat_icon_button(wid("tasks.pick.every.minus"), minus, Icon::Minus, palette::TEXT_DIM, 11.0).clicked {
             st.ui.task_every = every.with_count(n.saturating_sub(1));
         }
-        if ui.icon_button(wid("tasks.pick.every.plus"), plus, Icon::Plus, palette::TEXT_DIM, 11.0).clicked {
+        if ui.repeat_icon_button(wid("tasks.pick.every.plus"), plus, Icon::Plus, palette::TEXT_DIM, 11.0).clicked {
             st.ui.task_every = every.with_count(n + 1);
         }
     }

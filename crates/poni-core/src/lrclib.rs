@@ -82,6 +82,28 @@ impl LrclibRecord {
     pub fn has_full_plain(&self) -> bool {
         self.plain_lyrics.as_deref().is_some_and(|s| s.lines().filter(|l| !l.trim().is_empty()).count() >= MIN_LINES)
     }
+    /// Lyrics written in another script than Latin: at least one line of text
+    /// in five (synced lines if it has them, else plain) holds a letter that
+    /// isn't Latin (Hangul, kana, Han, Cyrillic, Arabic, Thai, ...). A K-pop
+    /// song with its English hook still counts; a translation does not.
+    pub fn foreign_script(&self) -> bool {
+        let text = if self.has_synced() { &self.synced_lyrics } else { &self.plain_lyrics };
+        let (mut lines, mut foreign) = (0, 0);
+        for l in parse_lrc(text.as_deref().unwrap_or("")).lines {
+            if !l.text.trim().is_empty() {
+                lines += 1;
+                foreign += usize::from(l.text.chars().any(|c| c.is_alphabetic() && !is_latin(c)));
+            }
+        }
+        lines > 0 && foreign * 5 >= lines
+    }
+}
+
+/// A letter of the Latin script: ASCII, accented, IPA and the modifier
+/// apostrophes, and the fullwidth forms.
+fn is_latin(c: char) -> bool {
+    c.is_ascii_alphabetic()
+        || matches!(c, '\u{AA}'..='\u{2FF}' | '\u{1E00}'..='\u{1EFF}' | '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}')
 }
 
 /// Whether synced lines reach far enough into a `record_s`-second song:
@@ -168,6 +190,37 @@ pub fn ranked<'a>(records: &'a [LrclibRecord], q: &TrackQuery) -> Vec<&'a Lrclib
     hits.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
     let mut seen = Vec::new();
     hits.into_iter().filter(|(_, r)| r.id == 0 || !seen.contains(&r.id) && { seen.push(r.id); true }).map(|(_, r)| r).collect()
+}
+
+/// The song in its own language, when `shown` is in Latin letters but most
+/// copies of the same song aren't: LRCLIB sometimes holds an English
+/// translation under the same title, artist and length, and `/api/get`
+/// answers with it. `shown` counts as one vote for Latin. A copy that would
+/// lose full synced lyrics is never returned.
+pub fn original<'a>(records: &'a [LrclibRecord], q: &TrackQuery, shown: &LrclibRecord) -> Option<&'a LrclibRecord> {
+    if shown.instrumental || shown.foreign_script() {
+        return None;
+    }
+    let (foreign, latin): (Vec<&LrclibRecord>, Vec<&LrclibRecord>) =
+        ranked(records, q).into_iter().filter(|r| !r.instrumental && same_song(q, r)).partition(|r| r.foreign_script());
+    let latin = 1 + latin.iter().filter(|r| r.id == 0 || r.id != shown.id).count();
+    if foreign.len() <= latin {
+        return None;
+    }
+    foreign.into_iter().find(|r| !shown.has_full_synced() || r.has_full_synced())
+}
+
+/// Strict enough to vote on a song's language, so covers and other songs
+/// don't: the same title (also without a bracketed part, "Song (other name)"),
+/// the artist's name when the query has one, and about the same length when
+/// both are known.
+fn same_song(q: &TrackQuery, r: &LrclibRecord) -> bool {
+    let bare = |s: &str| fold(s.split(['(', '[']).next().unwrap_or(s));
+    let title = fold(&r.track_name) == fold(&q.title) || !bare(&q.title).is_empty() && bare(&r.track_name) == bare(&q.title);
+    let (want, have) = (fold(&primary_artist(&q.artist)), fold(&r.artist_name));
+    let holds = |a: &str, b: &str| !b.is_empty() && format!(" {a} ").contains(&format!(" {b} "));
+    let artist = want.is_empty() || holds(&have, &want) || holds(&want, &have);
+    title && artist && timing_fits(r.duration, q.duration_s)
 }
 
 /// The copy to show next when `current` has the wrong lyrics: the best one
@@ -594,6 +647,86 @@ mod tests {
         assert_eq!(next_copy(&ranked, 7, &[]).map(|(r, _)| r.id), Some(2));
         // Only the copy shown: nothing else.
         assert!(next_copy(&ranked[..1], 2, &[]).is_none());
+    }
+
+    /// A copy of "Paper Boats" whose four lines are `lines`, synced or plain.
+    fn copy(id: i64, lines: [&str; 4], synced: bool) -> LrclibRecord {
+        let text = lines.iter().enumerate().map(|(i, l)| if synced { format!("[0{i}:30.00] {l}\n") } else { format!("{l}\n") }).collect::<String>();
+        LrclibRecord {
+            id,
+            track_name: "Paper Boats".into(),
+            artist_name: "The Lanterns".into(),
+            duration: Some(201.0),
+            synced_lyrics: synced.then(|| text.clone()),
+            plain_lyrics: Some(text),
+            ..Default::default()
+        }
+    }
+
+    // Fixtures are original placeholder text, not real lyrics.
+    const ENGLISH: [&str; 4] = ["first row", "second row", "third row", "fourth row"];
+    const INDONESIAN: [&str; 4] = ["baris pertama", "baris kedua", "baris ketiga", "baris keempat"];
+    const KOREAN: [&str; 4] = ["첫 번째 줄", "두 번째 줄", "oh yeah", "네 번째 줄"];
+
+    #[test]
+    fn reads_the_script_of_the_lines() {
+        assert!(!copy(1, ENGLISH, true).foreign_script());
+        assert!(!copy(1, ["Ça va, señor", "Đường ỡ", "ｆｕｌｌ ｗｉｄｔｈ", "aʼa ʻo 123 ♪"], true).foreign_script());
+        assert!(copy(1, KOREAN, true).foreign_script());
+        assert!(copy(1, KOREAN, false).foreign_script());
+        for line in ["かみのふね", "紙の船", "Бумажный кораблик", "قارب ورقي", "เรือกระดาษ"] {
+            // One line in five is enough, fewer isn't.
+            let lines = |n: usize| LrclibRecord { plain_lyrics: Some(format!("{}{line}\n", "a row\n".repeat(n))), ..Default::default() };
+            assert!(lines(4).foreign_script(), "{line}");
+            assert!(!lines(5).foreign_script(), "{line}");
+        }
+        // LRC tags and empty lines aren't lines of the song.
+        let tagged = LrclibRecord { synced_lyrics: Some("[ar:아티스트]\n[00:01.00]\n[00:02.00] row".into()), ..Default::default() };
+        assert!(!tagged.foreign_script());
+        assert!(!LrclibRecord::default().foreign_script());
+    }
+
+    #[test]
+    fn most_copies_in_the_songs_own_script_replace_a_translation() {
+        let query = q("Paper Boats", "The Lanterns", "", 201);
+        let shown = copy(1, ENGLISH, true);
+        let pick = |found: &[LrclibRecord], shown: &LrclibRecord| original(found, &query, shown).map(|r| r.id);
+        // Two Korean copies against the one shown (also in the hits, counted once).
+        let found = [shown.clone(), copy(2, KOREAN, true), copy(3, KOREAN, true)];
+        assert_eq!(pick(&found, &shown), Some(2));
+        // A tie, or more copies in Latin letters: it stays.
+        assert_eq!(pick(&[copy(2, KOREAN, true)], &shown), None);
+        assert_eq!(pick(&[copy(2, KOREAN, true), copy(3, KOREAN, true), copy(4, ENGLISH, true)], &shown), None);
+        // A copy the hits don't hold still counts as one vote for Latin.
+        assert_eq!(pick(&[copy(2, KOREAN, true)], &copy(9, ENGLISH, false)), None);
+        // Synced is never given up for plain.
+        assert_eq!(pick(&[copy(2, KOREAN, false), copy(3, KOREAN, false)], &shown), None);
+        assert_eq!(pick(&[copy(2, KOREAN, false), copy(3, KOREAN, true)], &shown), Some(3));
+        assert_eq!(pick(&[copy(2, KOREAN, false), copy(3, KOREAN, false)], &copy(1, ENGLISH, false)), Some(2));
+        // Already in its own script, or instrumental: nothing to do.
+        assert_eq!(pick(&found, &copy(2, KOREAN, true)), None);
+        assert_eq!(pick(&found, &LrclibRecord { instrumental: true, ..shown.clone() }), None);
+    }
+
+    #[test]
+    fn covers_and_other_songs_dont_vote_on_the_language() {
+        let query = q("Paper Boats", "The Lanterns", "", 201);
+        let shown = copy(1, ENGLISH, true);
+        let pair = |edit: fn(&mut LrclibRecord)| {
+            let mut found = [copy(2, KOREAN, true), copy(3, KOREAN, true)];
+            found.iter_mut().for_each(edit);
+            original(&found, &query, &shown).map(|r| r.id)
+        };
+        assert_eq!(pair(|r| r.artist_name = "Other Band".into()), None);
+        assert_eq!(pair(|r| r.track_name = "Paper Boats and Kites".into()), None);
+        assert_eq!(pair(|r| r.duration = Some(240.0)), None);
+        // The same song under its other names.
+        assert_eq!(pair(|r| r.track_name = "Paper Boats (종이배)".into()), Some(2));
+        assert_eq!(pair(|r| r.artist_name = "The Lanterns (랜턴즈)".into()), Some(2));
+        // Songs in English or Indonesian, whose copies agree, stay as they are.
+        for lines in [ENGLISH, INDONESIAN] {
+            assert!(original(&[copy(2, lines, true), copy(3, lines, true)], &query, &copy(1, lines, true)).is_none());
+        }
     }
 
     #[test]

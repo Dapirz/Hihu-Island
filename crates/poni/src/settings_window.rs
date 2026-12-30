@@ -923,7 +923,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     Some("When it's time"),
                     vec![
                         item(Key::PrayerSound, "Sound", Some("Subuh plays the tone"), Ctl::Choice(names(&SOUNDS), chosen(&SOUNDS, p.sound))),
-                        switch(Key::PrayerPause, "Pause music for the adzan", None, p.pause_music),
+                        switch(Key::PrayerPause, "Pause music at prayer times", Some("With Adzan or Tone; it stays paused"), p.pause_music),
                         item(Key::PrayerCountdown, "Countdown before each prayer", Some("On the closed island"), Ctl::Stepper(countdown)),
                     ],
                 ),
@@ -991,7 +991,8 @@ fn update_rows(st: &AppState) -> Vec<Item> {
         Some(UpdateNote::Checking) => "Checking\u{2026}".to_string(),
         Some(UpdateNote::Latest) => "You have the latest version".to_string(),
         Some(UpdateNote::Unreachable) => "Couldn't reach GitHub".to_string(),
-        Some(UpdateNote::Newer) | None => newer.clone().unwrap_or_else(|| "Ask GitHub now".to_string()),
+        // The row below names the version.
+        Some(UpdateNote::Newer) | None => if newer.is_some() { "There's a newer version" } else { "Ask GitHub now" }.to_string(),
     };
     let mut rows = vec![
         switch(Key::UpdateCheck, "Check for updates", Some("Once a day at most, when the island opens. Asks GitHub."), st.settings.update_check),
@@ -1582,7 +1583,7 @@ fn draw(ui: &mut Ui, st: &mut AppState, section: Section, frame: Frame, light: b
     let close = draw_close(ui, card, m);
     // The search field: whatever is typed while the window has the keyboard.
     let field = Rect::new(content.right() - 44.0 - SEARCH_W, card.y + TITLE_Y + (TITLE_H - SEARCH_H) / 2.0, SEARCH_W, SEARCH_H);
-    ui.c.fill_rrect(field, SEARCH_H / 2.0, sf.group);
+    ui.c.unthemed(|c| c.fill_rrect(field, SEARCH_H / 2.0, sf.group));
     let keys = st.ui.settings_keys;
     if keys {
         // The window has the keyboard: the field says so, and where the next letter goes.
@@ -2505,7 +2506,7 @@ fn draw_themes(ui: &mut Ui, st: &mut AppState, r: Rect, view: Rect, sf: &Surface
             let dot = Point::new(c.right() - 20.0, ty + 9.5);
             ui.c.with_alpha(ring, |cv| {
                 cv.fill_circle(dot, 8.0, accent);
-                cv.icon(Icon::Check, Rect::from_center(dot, 10.0, 10.0), palette::ON_ACCENT);
+                cv.icon(Icon::Check, Rect::from_center(dot, 10.0, 10.0), cv.ink_on(accent));
             });
         }
         if resp.clicked {

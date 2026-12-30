@@ -196,6 +196,14 @@ impl App {
         let quiet = !ring || self.fullscreen_hidden;
         let sound = if quiet { PrayerSound::Silent } else { self.st.settings.prayer.sound };
         let mut adzan = false;
+        let playing = self.st.media.as_ref().is_some_and(|m| m.is_playing());
+        if poni_core::prayer::pauses_music(sound, self.st.settings.prayer.pause_music, playing) {
+            pinfo!("prayer: pausing the music");
+            // Pause, never a toggle, and before the sound. It stays paused.
+            if let Some(svc) = self.services.as_ref() {
+                svc.media_cmd(MediaCmd::Pause, self.st.media.as_ref().map(|m| m.app_id.clone()));
+            }
+        }
         match sound {
             // The recording isn't Subuh's adzan (no "ash-shalatu khairum minan naum"): Subuh gets the tone.
             PrayerSound::Adzan if m.prayer != Prayer::Subuh => {
@@ -221,16 +229,14 @@ impl App {
         pinfo!("prayer: {} at {}{}", m.prayer.name(), site.hhmm(m.at), if quiet { ", quietly" } else { "" });
     }
 
-    /// Start the adzan; music that plays pauses (and stays paused).
+    /// Start the adzan; false when the recording doesn't play. `prayer_moment`
+    /// has paused the music already.
     fn play_adzan(&mut self) -> bool {
         let a = &poni_core::addons::PRAYER_TIMES;
         let path = paths::addons_dir().join(a.id).join(a.tag).join("adzan.m4a");
         match self.adzan.play(&path, &self.sink) {
             Ok(()) => {
                 self.st.prayer.adzan = true;
-                if self.st.settings.prayer.pause_music && self.st.media.as_ref().is_some_and(|m| m.is_playing()) {
-                    self.st.media_cmd(MediaCmd::PlayPause);
-                }
                 true
             }
             Err(e) => {

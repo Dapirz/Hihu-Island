@@ -180,7 +180,7 @@ fn power(ui: &mut Ui, body: Rect, icon: Icon, color: Color, label: &str, percent
 fn bluetooth(ui: &mut Ui, st: &AppState, body: Rect, name: &str, connected: bool, battery: Option<u8>, audio: bool) {
     let cy = body.center().y;
     let c = Point::new(body.x + body.h / 2.0, cy);
-    let (disc, glyph) = if connected { (st.accent, ink_on(st.accent)) } else { (Color::white(0.16), palette::TEXT) };
+    let (disc, glyph) = if connected { (st.accent, ui.c.ink_on(st.accent)) } else { (Color::white(0.16), palette::TEXT) };
     ui.c.fill_circle(c, DISC / 2.0, disc);
     ui.c.icon(if audio { Icon::Headphones } else { Icon::Bluetooth }, Rect::from_center(c, DISC_GLYPH, DISC_GLYPH), glyph);
 
@@ -222,15 +222,6 @@ fn text_upto(ui: &mut Ui, s: &str, w: f32, x: f32, body: Rect, room: f32, ts: &T
         ui.c.text(s, Rect::new(x, body.y, w + slack, body.h), ts);
     }
     w
-}
-
-/// White on the accent, dark on a very light one (as the Today page's date).
-fn ink_on(fill: Color) -> Color {
-    if fill.luminance() > 0.6 {
-        palette::ON_ACCENT_DARK
-    } else {
-        palette::ON_ACCENT
-    }
 }
 
 /// The Bluetooth pop-up's width: the disc, the name and the state, and the

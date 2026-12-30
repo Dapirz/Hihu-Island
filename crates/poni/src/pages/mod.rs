@@ -508,16 +508,21 @@ pub(crate) fn draw_header(ui: &mut Ui, st: &mut AppState, r: Rect, page: PageKin
     let place = |p: PageKind| row.iter().position(|t| *t == p).unwrap_or(0);
     let (fi, pi) = (place(from), place(page));
     let tabs_end = tabs[tabs.len() - 1].right();
-    // How much the selection sits on the gear (Settings) rather than on a tab.
-    let on_gear = |p: PageKind| if p.tabbed() { 0.0 } else { 1.0 };
-    let gear_k = lerp(on_gear(from), on_gear(page), e);
+    // How lit the gear (Settings) and the bell (Notifications) are, and how
+    // far the selection is off the tabs altogether (either of the two).
+    let weight = |on: fn(PageKind) -> bool| lerp(f32::from(u8::from(on(from))), f32::from(u8::from(on(page))), e);
+    let gear_k = weight(|p| p == PageKind::Settings);
+    let bell_k = weight(|p| p == PageKind::Notifications);
+    let off_k = weight(|p| !p.tabbed());
+    st.ui.header_lit = (gear_k, bell_k);
 
-    // Selection pill, gliding from the old tab to the new one. To or from
-    // Settings it stays on its tab and fades while the gear takes it.
+    // Selection pill, gliding from the old tab to the new one. To or from a
+    // page without a tab it stays on its tab and fades while the gear or the
+    // bell takes it.
     let (a, b) = (if from.tabbed() { fi } else { pi }, if page.tabbed() { pi } else { fi });
     let pill = Rect::new(lerp(lay_from[a].0, lay_to[b].0, e), cy - TAB_H / 2.0, lerp(lay_from[a].1, lay_to[b].1, e), TAB_H);
-    if gear_k < 1.0 {
-        ui.c.with_alpha(1.0 - gear_k, |c| c.fill_rrect(pill, TAB_H / 2.0, Color::white(0.14)));
+    if off_k < 1.0 {
+        ui.c.with_alpha(1.0 - off_k, |c| c.fill_rrect(pill, TAB_H / 2.0, Color::white(0.14)));
     }
 
     let mut hover: Option<(usize, Rect)> = None;
@@ -567,10 +572,10 @@ pub(crate) fn draw_header(ui: &mut Ui, st: &mut AppState, r: Rect, page: PageKin
     let bell_r = Rect::new(snap(pin_r.x - GEAR_GAP - PIN, scale), cy - PIN / 2.0, PIN, PIN);
     if st.notifications_on() && (!st.recent.is_empty() || page == PageKind::Notifications) && bell_r.x > tabs_end + 8.0 {
         let on = page == PageKind::Notifications;
-        if on {
-            ui.c.fill_rrect(bell_r, PIN / 2.0, Color::white(0.14));
+        if bell_k > 0.0 {
+            ui.c.with_alpha(bell_k, |c| c.fill_rrect(bell_r, PIN / 2.0, Color::white(0.14)));
         }
-        let color = if on { palette::TEXT } else { palette::TEXT_FAINT };
+        let color = Color::lerp(palette::TEXT_FAINT, palette::TEXT, bell_k);
         let resp = ui.icon_button(wid("header.bell"), bell_r, Icon::Bell, color, 15.0);
         if st.recent_unseen > 0 && !on {
             let c = Point::new(bell_r.right() - 3.0, bell_r.y + 3.0);
@@ -580,10 +585,10 @@ pub(crate) fn draw_header(ui: &mut Ui, st: &mut AppState, r: Rect, page: PageKin
         }
         if resp.clicked {
             if on {
-                let back = st.ui.before_settings.take().filter(|p| row.contains(p)).unwrap_or(row[0]);
+                let back = go_back(&mut st.ui.before_settings, &row);
                 st.cmd(Command::SetPage(back));
             } else {
-                st.ui.before_settings = Some(page);
+                note_back(&mut st.ui.before_settings, page);
                 st.cmd(Command::SetPage(PageKind::Notifications));
             }
         }
@@ -614,10 +619,10 @@ pub(crate) fn draw_header(ui: &mut Ui, st: &mut AppState, r: Rect, page: PageKin
         }
         if resp.clicked {
             if page == PageKind::Settings {
-                let back = st.ui.before_settings.take().filter(|p| row.contains(p)).unwrap_or(row[0]);
+                let back = go_back(&mut st.ui.before_settings, &row);
                 st.cmd(Command::SetPage(back));
             } else {
-                st.ui.before_settings = Some(page);
+                note_back(&mut st.ui.before_settings, page);
                 st.cmd(Command::SetPage(PageKind::Settings));
             }
         }
@@ -647,6 +652,21 @@ pub(crate) fn draw_header(ui: &mut Ui, st: &mut AppState, r: Rect, page: PageKin
         None => "Keep open",
     };
     Some(Tip { anchor, text, alpha })
+}
+
+/// The gear or the bell is opening its page from `page`: the tab there is
+/// where closing goes back to. From the other one's page, which has no tab,
+/// the one noted before stays.
+fn note_back(before: &mut Option<PageKind>, page: PageKind) {
+    if page.tabbed() {
+        *before = Some(page);
+    }
+}
+
+/// The page a second press of the gear or the bell goes back to: the noted
+/// one while it's in the row, else the first.
+fn go_back(before: &mut Option<PageKind>, row: &[PageKind]) -> PageKind {
+    before.take().filter(|p| row.contains(p)).unwrap_or(row[0])
 }
 
 /// A tab's label, faded by `alpha` and cut (not ellipsized) at the tab's
@@ -767,6 +787,18 @@ mod tests {
         // The start page's tab hidden: the first tab.
         st.settings.hidden_tabs = vec!["today".into()];
         assert_eq!(next_open(&st), Media);
+    }
+
+    #[test]
+    fn bell_then_gear_goes_back_to_the_tab_it_started_on() {
+        let row = [PageKind::Media, PageKind::Today, PageKind::Shelf];
+        for (first, second) in [(PageKind::Notifications, PageKind::Settings), (PageKind::Settings, PageKind::Notifications)] {
+            let mut before = None;
+            note_back(&mut before, PageKind::Shelf);
+            // The other button, pressed on the first one's page.
+            note_back(&mut before, first);
+            assert_eq!(go_back(&mut before, &row), PageKind::Shelf, "{first:?} then {second:?}");
+        }
     }
 
     #[test]

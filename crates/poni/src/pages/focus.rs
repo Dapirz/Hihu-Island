@@ -391,10 +391,10 @@ fn draw_timer(ui: &mut Ui, st: &mut AppState, body: Rect) {
         let minus = Rect::new(x, y + (CHIP_H - STEP_D) / 2.0, STEP_D, STEP_D);
         let plus = Rect::new(minus.right() + FIELD_W, minus.y, STEP_D, STEP_D);
         let mut by = 0;
-        if ui.icon_button(wid_n("focus.timer.minus", slot), minus, Icon::Minus, palette::TEXT_DIM, 12.0).clicked {
+        if ui.repeat_icon_button(wid_n("focus.timer.minus", slot), minus, Icon::Minus, palette::TEXT_DIM, 12.0).clicked {
             by = -1;
         }
-        if ui.icon_button(wid_n("focus.timer.plus", slot), plus, Icon::Plus, palette::TEXT_DIM, 12.0).clicked {
+        if ui.repeat_icon_button(wid_n("focus.timer.plus", slot), plus, Icon::Plus, palette::TEXT_DIM, 12.0).clicked {
             by = 1;
         }
         let wheel = ui.wheel_in(Rect::new(minus.x, y, plus.right() - minus.x, CHIP_H));

@@ -17,11 +17,23 @@
 use crate::commands::Command;
 use crate::gfx::TextStyle;
 use crate::icons::Icon;
+use crate::pages::PageKind;
 use crate::state::AppState;
 use crate::ui::{wid_n, Ui};
 use poni_core::addons::{self, Addon, Status};
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::names::fmt_bytes;
+use std::cell::RefCell;
+
+thread_local! {
+    /// The names whose row's words didn't fit, in the page drawn last (the
+    /// self-test reads it).
+    static CUT: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn cut_rows() -> Vec<&'static str> {
+    CUT.with_borrow(|c| c.clone())
+}
 
 const INTRO_H: f32 = 18.0;
 const ROWS_Y: f32 = 28.0;
@@ -44,6 +56,8 @@ const TWO_LINES: f32 = 33.0;
 const BADGE_ONE_LINE: f32 = 24.0;
 /// Between the name and the line after it, on a one-line row.
 const LINE_GAP: f32 = 10.0;
+/// The shortest download bar worth drawing after a one-line row's words.
+const BAR_MIN: f32 = 24.0;
 
 /// The add-ons this app has, in the page's order: all of them.
 pub const OFFERED: &[&Addon] = &addons::ALL;
@@ -76,6 +90,8 @@ fn icon(a: &Addon) -> Icon {
         "tasks" => Icon::ListChecks,
         "focus" => Icon::Timer,
         "notifications" => Icon::Bell,
+        "clipboard" => PageKind::Clipboard.icon(),
+        "screentime" => PageKind::Screentime.icon(),
         "ping" => Icon::Signal,
         "netspeed" => Icon::UpDown,
         _ => Icon::Addons,
@@ -89,6 +105,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     let card = super::card::pill_card(st, area);
     let rows = rows(st);
     let h = row_h(rows.len());
+    CUT.with_borrow_mut(Vec::clear);
     for (i, a) in rows.iter().enumerate() {
         let row = Rect::new(area.x, area.y + ROWS_Y + i as f32 * h, area.w, h);
         if addon_row(ui, st, row, i, a, card) {
@@ -147,31 +164,40 @@ fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Opt
     let x = r.x + TEXT_X;
     let w = (text_right - x).max(0.0);
     let line_color = if status == Status::Failed { palette::ORANGE } else { palette::TEXT_DIM };
-    // A built-in one says what it does, on or off; Notifications says where
-    // it works when this copy can't read notifications.
+    // A built-in one says what it does, on or off; Notifications says how to
+    // set it up when this copy can't read notifications.
     let line = if a.id == poni_core::addons::NOTIFICATIONS.id && !st.notify_can {
-        "Only in the Microsoft Store copy: Windows lets only it read notifications.".to_string()
+        "Set it up from the Start menu first.".to_string()
     } else if !a.downloads() {
         a.blurb.to_string()
     } else {
         status.line(a)
     };
-    let bar_y = if one_line {
-        // The name, then the line after it while there is room.
-        let title_w = ui.c.measure(a.title, &TextStyle::headline(), w.max(1.0)).0.ceil().min(w);
+    let footnote = TextStyle::footnote().color(line_color);
+    let title_w = ui.c.measure(a.title, &TextStyle::headline(), 400.0).0.ceil();
+    let line_w = ui.c.measure(&line, &footnote, 2000.0).0;
+    let (bar, room) = if one_line {
+        // The name, then the line after it while there is room, then the
+        // download's bar in what is left: under the words it would cross
+        // their tails.
+        let title_w = title_w.min(w);
         ui.c.text(a.title, Rect::new(x, r.y, title_w + 1.0, r.h), &TextStyle::headline());
         let lx = x + title_w + LINE_GAP;
         if text_right > lx {
-            ui.c.text(&line, Rect::new(lx, r.y, text_right - lx, r.h), &TextStyle::footnote().color(line_color));
+            ui.c.text(&line, Rect::new(lx, r.y, text_right - lx, r.h), &footnote);
         }
-        r.bottom() - BAR_H - 1.0
+        let bx = lx + line_w.ceil() + LINE_GAP;
+        let bar = (text_right - bx >= BAR_MIN).then(|| Rect::new(bx, cy - BAR_H / 2.0, text_right - bx, BAR_H));
+        (bar, text_right - lx)
     } else {
         ui.c.text(a.title, Rect::new(x, r.y + 3.0 + dy, w, 20.0), &TextStyle::headline());
-        ui.c.text(&line, Rect::new(x, r.y + 22.0 + dy, w, 17.0), &TextStyle::footnote().color(line_color));
-        r.y + 40.0 + dy
+        ui.c.text(&line, Rect::new(x, r.y + 22.0 + dy, w, 17.0), &footnote);
+        (Some(Rect::new(x, r.y + 40.0 + dy, w, BAR_H)), w)
     };
-    if let Some(p) = status.progress() {
-        let bar = Rect::new(x, bar_y, w, BAR_H);
+    if title_w > w || line_w > room {
+        CUT.with_borrow_mut(|c| c.push(a.title));
+    }
+    if let (Some(p), Some(bar)) = (status.progress(), bar) {
         ui.c.fill_rrect(bar, BAR_H / 2.0, palette::TRACK);
         if p > 0.0 {
             ui.c.fill_rrect(Rect::new(bar.x, bar.y, (bar.w * p).max(BAR_H), BAR_H), BAR_H / 2.0, accent);
@@ -185,6 +211,13 @@ mod tests {
     use super::*;
     use poni_core::settings::Settings;
     use poni_core::store::Store;
+
+    #[test]
+    fn every_add_on_has_its_own_icon() {
+        for a in OFFERED {
+            assert!(icon(a) != Icon::Addons, "{} falls to the Add-ons page's icon", a.id);
+        }
+    }
 
     #[test]
     fn every_row_offered_fits_the_page() {

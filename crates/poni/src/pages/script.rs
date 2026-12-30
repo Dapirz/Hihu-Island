@@ -347,14 +347,14 @@ fn draw_bar(ui: &mut Ui, st: &mut AppState, area: Rect, y: f32, lines: &[Line], 
     x += ICON_BTN + PILL_GAP;
 
     // Pace: − 140 wpm +
-    if ui.icon_button(wid("script.slower"), btn(x), Icon::Minus, palette::TEXT_DIM, 14.0).clicked {
+    if ui.repeat_icon_button(wid("script.slower"), btn(x), Icon::Minus, palette::TEXT_DIM, 14.0).clicked {
         set_pace(st, lines, wpm.saturating_sub(WPM_STEP));
     }
     x += ICON_BTN;
     let pace = format!("{wpm} wpm");
     ui.c.text(&pace, Rect::new(x, y, PACE_LABEL_W, PILL_REGULAR), &TextStyle::body().weight(Weight::Semibold).tabular().center());
     x += PACE_LABEL_W;
-    if ui.icon_button(wid("script.faster"), btn(x), Icon::Plus, palette::TEXT_DIM, 14.0).clicked {
+    if ui.repeat_icon_button(wid("script.faster"), btn(x), Icon::Plus, palette::TEXT_DIM, 14.0).clicked {
         set_pace(st, lines, wpm + WPM_STEP);
     }
     x += ICON_BTN + PILL_GAP + 4.0;
@@ -384,7 +384,7 @@ fn draw_bar(ui: &mut Ui, st: &mut AppState, area: Rect, y: f32, lines: &[Line], 
 
 /// The time left while reading; how to steer while the keyboard is on the
 /// script; otherwise whether screen shares can see it, in fewer words when
-/// that doesn't fit in `room` (Record takes some of it).
+/// that doesn't fit in `room`, and nothing rather than words cut short.
 #[allow(clippy::too_many_arguments)]
 fn status_line(ui: &mut Ui, st: &AppState, now: f64, lines: &[Line], wpm: u32, focused: bool, room: f32, style: &TextStyle) -> String {
     if let Some(text) = live_note(ui, st) {
@@ -397,11 +397,11 @@ fn status_line(ui: &mut Ui, st: &AppState, now: f64, lines: &[Line], wpm: u32, f
         let left = st.script.remaining(now, lines, wpm);
         return if left < 60.0 { "Under a minute left".into() } else { format!("About {} min left", (left / 60.0).round() as u32) };
     }
-    let (full, short) = match st.script_hidden {
-        Some(true) => ("Hidden from screen shares", "Hidden from shares"),
-        _ => ("Shows in screen shares", "Shows in shares"),
+    let words = match st.script_hidden {
+        Some(true) => ["Hidden from screen shares", "Hidden from shares", "Not in shares"],
+        _ => ["Shows in screen shares", "Shows in shares", "In shares"],
     };
-    if ui.c.measure(full, style, f32::MAX).0 <= room { full } else { short }.into()
+    words.into_iter().find(|w| ui.c.measure(w, style, f32::MAX).0 <= room).unwrap_or_default().into()
 }
 
 /// A message from the app while it lasts ([`next_wake`] brings the frame

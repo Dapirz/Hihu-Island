@@ -153,16 +153,22 @@ pub fn apps_use_light_theme() -> bool {
 /// The Windows accent colour as it is: the Glass theme's text and fills sit
 /// on light and dark glass alike, so it isn't lightened for black.
 pub fn system_accent_base() -> Option<Color> {
-    use windows::UI::ViewManagement::{UIColorType, UISettings};
-    let s = UISettings::new().ok()?;
-    let c = s.GetColorValue(UIColorType::Accent).ok()?;
-    Some(Color::rgba(c.R as f32 / 255.0, c.G as f32 / 255.0, c.B as f32 / 255.0, 1.0))
+    use windows::UI::ViewManagement::UIColorType;
+    windows_accent(UIColorType::Accent).map(Color::off_grey)
 }
 
 /// The Windows accent colour, lightened for use on the black island.
 pub fn system_accent() -> Option<Color> {
-    use windows::UI::ViewManagement::{UIColorType, UISettings};
-    let s = UISettings::new().ok()?;
-    let c = s.GetColorValue(UIColorType::AccentLight2).ok()?;
-    Some(Color::rgba(c.R as f32 / 255.0, c.G as f32 / 255.0, c.B as f32 / 255.0, 1.0).for_island_accent())
+    use windows::UI::ViewManagement::UIColorType;
+    windows_accent(UIColorType::AccentLight2).map(Color::for_dark_accent)
+}
+
+/// `PONI_ACCENT=RRGGBB` stands in for Windows' accent (testing).
+fn windows_accent(which: windows::UI::ViewManagement::UIColorType) -> Option<Color> {
+    use windows::UI::ViewManagement::UISettings;
+    if let Ok(v) = std::env::var("PONI_ACCENT") {
+        return u32::from_str_radix(v.trim(), 16).ok().map(Color::hex);
+    }
+    let c = UISettings::new().ok()?.GetColorValue(which).ok()?;
+    Some(Color::rgba(c.R as f32 / 255.0, c.G as f32 / 255.0, c.B as f32 / 255.0, 1.0))
 }

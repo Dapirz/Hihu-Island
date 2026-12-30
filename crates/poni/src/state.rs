@@ -360,6 +360,9 @@ pub struct PageUiState {
     /// How far the picked day's list is scrolled, and for which day.
     pub cal_scroll: f32,
     pub cal_scroll_day: Option<(i32, u8, u8)>,
+    /// How lit the header's gear and bell were last drawn, 0..1 (the
+    /// self-test reads it).
+    pub header_lit: (f32, f32),
     /// What's typed into the Settings window's search (empty: no search).
     pub settings_search: String,
     /// The Settings window has the keyboard: typing goes to its search.

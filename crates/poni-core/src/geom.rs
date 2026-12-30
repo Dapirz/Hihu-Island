@@ -151,6 +151,49 @@ impl Color {
     pub fn luminance(&self) -> f32 {
         0.2126 * self.r + 0.7152 * self.g + 0.0722 * self.b
     }
+    /// WCAG's relative luminance, for contrast (alpha aside).
+    pub fn rel_luminance(self) -> f32 {
+        crate::glass::rel_luminance([self.r, self.g, self.b])
+    }
+    /// WCAG contrast ratio against `other`, 1 to 21 (alpha aside).
+    pub fn contrast(self, other: Color) -> f32 {
+        crate::glass::contrast([self.r, self.g, self.b], [other.r, other.g, other.b])
+    }
+    /// Itself while `ok`, else mixed toward `to` just far enough to be (`to`
+    /// itself when nothing short of it is). Its alpha stays.
+    pub fn mix_until(self, to: Color, ok: impl Fn(Color) -> bool) -> Color {
+        if ok(self) {
+            return self;
+        }
+        let to = to.with_alpha(self.a);
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..10 {
+            let mid = (lo + hi) / 2.0;
+            if ok(Color::lerp(self, to, mid)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Color::lerp(self, to, hi)
+    }
+    /// A grey with its blue a hair off: a look reads an exact grey as its
+    /// own content and repaints it, and an accent isn't that. (Not by the
+    /// 0.002 that marks `ON_ACCENT` and `ON_ACCENT_DARK`.)
+    pub fn off_grey(self) -> Color {
+        if self.r == self.g && self.g == self.b {
+            Color { b: if self.b < 0.5 { self.b + 0.004 } else { self.b - 0.004 }, ..self }
+        } else {
+            self
+        }
+    }
+    /// Windows' accent for the black island: words in it stay at 4.5:1 up to
+    /// Aurora's lightest ground (lifted toward white only as far as that
+    /// takes), and a near-white one is tamed as a cover's is.
+    pub fn for_dark_accent(self) -> Color {
+        let c = if self.luminance() > 0.85 { self.for_island_accent() } else { self };
+        c.mix_until(Color::white(1.0), |c| c.rel_luminance() >= DARK_ACCENT_MIN).off_grey()
+    }
     /// Lift very dark colours so they stay visible on the black island, and
     /// tame very light ones so white text on top keeps contrast.
     pub fn for_island_accent(self) -> Color {
@@ -165,6 +208,9 @@ impl Color {
         }
     }
 }
+
+/// The least luminance of the accent on a dark island ([`Color::for_dark_accent`]).
+const DARK_ACCENT_MIN: f32 = 0.34;
 
 /// The island palette. The island itself is pure black; content is white at
 /// varying opacity plus a few system-style accent colours.
@@ -196,6 +242,22 @@ pub mod palette {
     pub const ON_ACCENT: Color = Color::rgba(1.0, 1.0, 0.998, 1.0);
     /// Dark content on a very light accent fill, in every theme.
     pub const ON_ACCENT_DARK: Color = Color::rgba(0.0, 0.0, 0.002, 0.88);
+
+    /// The calendar's red date and its cuti bersama, on a dark island.
+    pub const HOLIDAY: Color = Color::hex(0xFF6B61);
+    pub const LEAVE: Color = Color::hex(0xE8A29C);
+
+    /// What goes on `fill`, an accent as painted: white while it reads at
+    /// 3.5:1, else whichever of white and the dark reads better.
+    pub fn ink_on(fill: Color) -> Color {
+        let white = fill.contrast(ON_ACCENT);
+        let dark = || fill.contrast(Color::lerp(fill, ON_ACCENT_DARK, ON_ACCENT_DARK.a));
+        if white >= 3.5 || white >= dark() {
+            ON_ACCENT
+        } else {
+            ON_ACCENT_DARK
+        }
+    }
 }
 
 #[cfg(test)]
@@ -227,5 +289,32 @@ mod tests {
     fn hex_colour() {
         let c = Color::hex(0xFF8000);
         assert!((c.r - 1.0).abs() < 1e-6 && (c.g - 128.0 / 255.0).abs() < 1e-6 && c.b == 0.0);
+    }
+
+    #[test]
+    fn ink_reads_on_any_fill() {
+        for h in 0..72 {
+            for s in 0..=20 {
+                for v in 0..=20 {
+                    let c = crate::look::tests::hsv(h as f32 * 5.0, s as f32 / 20.0, v as f32 / 20.0);
+                    let ink = palette::ink_on(c);
+                    let seen = Color::lerp(c, ink, ink.a);
+                    assert!(c.contrast(seen) >= 3.5, "{c:?}: {}", c.contrast(seen));
+                }
+            }
+        }
+        for hex in [0x0A84FF, 0x0078D4] {
+            assert_eq!(palette::ink_on(Color::hex(hex)), palette::ON_ACCENT, "{hex:06X}");
+        }
+        for hex in [0x00B7C3, 0x00CC6A, 0x0099BC, 0xFF8C00, 0xFFB900, 0xDB99E6] {
+            assert_eq!(palette::ink_on(Color::hex(hex)), palette::ON_ACCENT_DARK, "{hex:06X}");
+        }
+    }
+
+    #[test]
+    fn a_light_accent_takes_dark_ink() {
+        let pink = Color::rgba(219.0 / 255.0, 153.0 / 255.0, 230.0 / 255.0, 1.0);
+        assert_eq!(palette::ink_on(pink), palette::ON_ACCENT_DARK);
+        assert_eq!(palette::ink_on(palette::BLUE), palette::ON_ACCENT);
     }
 }

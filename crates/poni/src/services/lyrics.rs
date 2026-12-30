@@ -21,6 +21,14 @@
 //! A plain-only answer doesn't end steps 3-6: it is kept while the later
 //! steps look for a synced copy of the song.
 //!
+//! A song's own language comes first (`lrclib::original`): when what was
+//! found is in Latin letters but most copies of the song aren't, one of those
+//! is taken. A search's own hits are checked as they come. An answer from
+//! `/api/get` is shown at once and then checked with one search
+//! (`Worker::check_original`), once per song: the cache marks it unchecked
+//! until that search worked. Cached synced hits from before the check are
+//! checked the same way. "Wrong lyrics?" picks are never touched.
+//!
 //! Synced lyrics whose recording is much longer or shorter than what plays
 //! (a music video's intro, a radio edit) are shown unsynced.
 //!
@@ -39,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use pure::{duration_secs, is_fresh, lyrics_for, prune_victims, retry_delay, usable, CacheEntry};
+use pure::{duration_secs, is_fresh, lyrics_for, needs_check, prune_victims, retry_delay, usable, CacheEntry};
 
 // LRCLIB asks apps to say who they are.
 const USER_AGENT: &str = concat!("HihuIsland/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Dapirz/Hihu-Island)");
@@ -203,8 +211,17 @@ enum Halt {
 }
 
 enum Fetched {
-    Found(LrclibRecord),
+    /// `unchecked`: `/api/get`'s own answer, not yet held against the other
+    /// copies' language.
+    Found { record: LrclibRecord, unchecked: bool },
     Missing,
+}
+
+/// A record shown, to be held against the other copies' language.
+struct Check {
+    path: PathBuf,
+    query: TrackQuery,
+    record: LrclibRecord,
 }
 
 fn worker_main(shared: Arc<Shared>, sink: EventSink) {
@@ -212,7 +229,7 @@ fn worker_main(shared: Arc<Shared>, sink: EventSink) {
     let _com = MtaGuard::new();
     let cache_dir = crate::paths::lyrics_cache_dir();
     prune_cache(&cache_dir);
-    let mut w = Worker { shared, sink, cache_dir, client: None, last_request: None, blocked_until: None, writes: 0 };
+    let mut w = Worker { shared, sink, cache_dir, client: None, last_request: None, blocked_until: None, writes: 0, check: None };
     while let Some(job) = w.next_job() {
         w.process(job);
     }
@@ -230,6 +247,8 @@ struct Worker {
     blocked_until: Option<Instant>,
     /// Cache writes since the last prune.
     writes: u32,
+    /// The language check still owed once the lyrics are delivered.
+    check: Option<Check>,
 }
 
 impl Worker {
@@ -272,13 +291,7 @@ impl Worker {
     fn process(&mut self, job: Job) {
         let res = if job.other { self.other_copy(&job) } else { self.lookup(&job) };
         match res {
-            Ok(LyricsResult::Found { lyrics, source, .. }) => {
-                // Readings for Japanese / Korean / Chinese lines, worked out
-                // here so the UI thread never waits on the analyzer.
-                let read = super::romanize::pronounce(&lyrics);
-                self.deliver(&job, LyricsResult::Found { lyrics, source, ruby: read.ruby, wants_ja_readings: read.wants_ja_readings })
-            }
-            Ok(result) => self.deliver(&job, result),
+            Ok(result) => self.send(&job, result),
             Err(Halt::Abandoned) => {}
             // The lyrics shown stay; asked again by hand, not retried.
             Err(Halt::Failed { .. }) if job.other => self.deliver(&job, LyricsResult::Kept(OTHER_FAILED.into())),
@@ -287,8 +300,50 @@ impl Worker {
                 if let Some(at) = retry_at {
                     self.schedule_retry(job, at);
                 }
+                return;
             }
         }
+        if let Some(check) = self.check.take() {
+            // A failure says nothing: the lyrics stay, and the cache still
+            // says they are unchecked.
+            let _ = self.check_original(&job, check);
+        }
+    }
+
+    fn send(&self, job: &Job, mut result: LyricsResult) {
+        if let LyricsResult::Found { lyrics, ruby, wants_ja_readings, .. } = &mut result {
+            // Readings for Japanese / Korean / Chinese lines, worked out
+            // here so the UI thread never waits on the analyzer.
+            let read = super::romanize::pronounce(lyrics);
+            (*ruby, *wants_ja_readings) = (read.ruby, read.wants_ja_readings);
+        }
+        self.deliver(job, result);
+    }
+
+    /// The lyrics are on screen: one search, and the song's own language
+    /// instead if most copies have it (`lrclib::original`). A request queued
+    /// meanwhile goes first; the song is then checked when next asked for.
+    fn check_original(&mut self, job: &Job, check: Check) -> Result<(), Halt> {
+        if self.shared.lock().pending.is_some() {
+            return Ok(());
+        }
+        let Check { path, query, record } = check;
+        let mut server_failed = None;
+        let hits = self.search_all(job, &query, &mut server_failed)?;
+        // "Wrong lyrics?" asked while searching: that pick decides.
+        if server_failed.is_some() || self.shared.lock().pending.as_ref().is_some_and(|j| j.other) {
+            return Ok(());
+        }
+        let found = lrclib::original(&hits, &query, &record).cloned();
+        if let Some(r) = &found {
+            crate::pinfo!("lyrics {}: copy {} in the song's own language instead of {}", lrclib::cache_key(&query), r.id, record.id);
+        }
+        let keep = found.clone().unwrap_or(record);
+        self.store(&path, &CacheEntry::new(Some(keep), crate::clock::unix_now()));
+        if let Some(r) = found {
+            self.send(job, to_result(Some(&r), job, SOURCE));
+        }
+        Ok(())
     }
 
     fn schedule_retry(&self, job: Job, at: Instant) {
@@ -318,19 +373,23 @@ impl Worker {
         let (path, cached) = read_cache_for(&self.cache_dir, q);
         if let Some(entry) = &cached {
             if is_fresh(entry, crate::clock::unix_now()) {
+                if let Some(record) = entry.record.as_ref().filter(|_| needs_check(entry)) {
+                    self.check = Some(Check { path: path.clone(), query: q.clone(), record: record.clone() });
+                }
                 return Ok(to_result(entry.record.as_ref(), job, SOURCE));
             }
         }
         let tried = cached.as_ref().map(|e| e.tried.clone()).unwrap_or_default();
-        match self.fetch(job, q) {
+        // A song with a "Wrong lyrics?" pick is left as picked.
+        match self.fetch(job, q, tried.is_empty()) {
             // The copy found is one turned down with "Wrong lyrics?": keep
             // the one picked instead.
-            Ok(Fetched::Found(record)) if tried.contains(&record.id) && cached.as_ref().is_some_and(|e| e.record.is_some()) => {
+            Ok(Fetched::Found { record, .. }) if tried.contains(&record.id) && cached.as_ref().is_some_and(|e| e.record.is_some()) => {
                 let kept = cached.and_then(|e| e.record).unwrap_or(record);
                 self.store(&path, &CacheEntry { tried, ..CacheEntry::new(Some(kept.clone()), crate::clock::unix_now()) });
                 Ok(to_result(Some(&kept), job, SOURCE))
             }
-            Ok(Fetched::Found(record)) => {
+            Ok(Fetched::Found { record, unchecked }) => {
                 crate::pinfo!(
                     "lyrics {key}: {}",
                     if record.instrumental {
@@ -341,7 +400,13 @@ impl Worker {
                         "plain"
                     }
                 );
-                self.store(&path, &CacheEntry { tried, ..CacheEntry::new(Some(record.clone()), crate::clock::unix_now()) });
+                let now = crate::clock::unix_now();
+                if unchecked {
+                    self.store(&path, &CacheEntry::unchecked(record.clone(), now));
+                    self.check = Some(Check { path, query: q.clone(), record: record.clone() });
+                } else {
+                    self.store(&path, &CacheEntry { tried, ..CacheEntry::new(Some(record.clone()), now) });
+                }
                 Ok(to_result(Some(&record), job, SOURCE))
             }
             Ok(Fetched::Missing) => {
@@ -403,7 +468,8 @@ impl Worker {
         }
     }
 
-    fn fetch(&mut self, job: &Job, q: &TrackQuery) -> Result<Fetched, Halt> {
+    /// `language`: prefer copies in the song's own language.
+    fn fetch(&mut self, job: &Job, q: &TrackQuery, language: bool) -> Result<Fetched, Halt> {
         // Set when /api/get or a search failed on LRCLIB's side. The other
         // lookups still run, but a miss is then no longer a sure "no lyrics"
         // and isn't cached.
@@ -422,7 +488,10 @@ impl Worker {
                 let resp = self.call(job, &url)?;
                 match resp.status {
                     200 => match lrclib::parse_get(&resp.body) {
-                        Ok(record) if complete(&record) => return Ok(Fetched::Found(record)),
+                        Ok(record) if complete(&record) => {
+                            let unchecked = language && !record.instrumental && !record.foreign_script();
+                            return Ok(Fetched::Found { record, unchecked });
+                        }
                         Ok(record) if usable(&record) => {
                             plain.get_or_insert(record);
                         }
@@ -453,29 +522,30 @@ impl Worker {
             searches.extend(lrclib::title_guesses(q));
         }
         for sq in &searches {
-            if let Some(record) = self.search(job, sq, &mut server_failed)? {
+            // `/api/get`'s plain answer may be the translation too.
+            let hits = self.search_all(job, sq, &mut server_failed)?;
+            if let Some(better) = plain.as_ref().filter(|_| language).and_then(|p| lrclib::original(&hits, sq, p)) {
+                plain = Some(better.clone());
+            }
+            // The best usable match, in the song's own language.
+            if let Some(best) = lrclib::best_match(&hits, sq).filter(|r| usable(r)) {
+                let record = lrclib::original(&hits, sq, best).filter(|_| language).unwrap_or(best).clone();
                 if complete(&record) {
-                    return Ok(Fetched::Found(record));
+                    return Ok(Fetched::Found { record, unchecked: false });
                 }
                 plain.get_or_insert(record);
             }
         }
         match plain {
-            Some(record) => Ok(Fetched::Found(record)),
+            Some(record) => Ok(Fetched::Found { record, unchecked: false }),
             None => server_failed.map_or(Ok(Fetched::Missing), Err),
         }
     }
 
-    /// `/api/search` by title + primary artist; the best usable match. A
-    /// 5xx is noted in `server_failed` and counts as no match here: LRCLIB
-    /// can answer 503 to a search it holds nothing for (a video title read
-    /// the wrong way) while the next reading of the title works.
-    fn search(&mut self, job: &Job, q: &TrackQuery, server_failed: &mut Option<Halt>) -> Result<Option<LrclibRecord>, Halt> {
-        let records = self.search_all(job, q, server_failed)?;
-        Ok(lrclib::best_match(&records, q).filter(|r| usable(r)).cloned())
-    }
-
-    /// `/api/search`'s hits for `q` (see `search`).
+    /// `/api/search`'s hits for `q`, by title + primary artist. A 5xx is
+    /// noted in `server_failed` and counts as no hits here: LRCLIB can answer
+    /// 503 to a search it holds nothing for (a video title read the wrong
+    /// way) while the next reading of the title works.
     fn search_all(&mut self, job: &Job, q: &TrackQuery, server_failed: &mut Option<Halt>) -> Result<Vec<LrclibRecord>, Halt> {
         let search = TrackQuery {
             title: q.title.clone(),
@@ -733,11 +803,20 @@ mod pure {
         pub const VERSION: u32 = 1;
         /// Raised whenever the lookup learns to find songs it used to miss
         /// (2: subtitle tags and "Song - Artist" video titles), so misses
-        /// from an older lookup are asked again instead of kept for 3 days.
-        pub const LOOKUP: u32 = 3;
+        /// from an older lookup are asked again instead of kept for 3 days
+        /// (3: lines squeezed into the song's start; 4: a synced hit is held
+        /// against the language of the song's other copies, `needs_check`).
+        pub const LOOKUP: u32 = 4;
 
         pub fn new(record: Option<LrclibRecord>, now: i64) -> Self {
             Self { v: Self::VERSION, lookup: Self::LOOKUP, fetched_at: now, record, tried: Vec::new() }
+        }
+
+        /// A hit still to be held against the other copies' language: written
+        /// as the lookup before this one, so it is checked when next played
+        /// if the check doesn't happen now.
+        pub fn unchecked(record: LrclibRecord, now: i64) -> Self {
+            Self { lookup: Self::LOOKUP - 1, ..Self::new(Some(record), now) }
         }
     }
 
@@ -766,6 +845,15 @@ mod pure {
         }
         let ttl = if e.record.is_some() { PLAIN_TTL_S } else { NEGATIVE_TTL_S };
         age < ttl
+    }
+
+    /// Whether a cached hit that is shown as it is still owes the language
+    /// check: synced, in Latin letters, from before the check (or one that
+    /// didn't get through), and not a "Wrong lyrics?" pick.
+    pub fn needs_check(e: &CacheEntry) -> bool {
+        e.lookup < CacheEntry::LOOKUP
+            && e.tried.is_empty()
+            && e.record.as_ref().is_some_and(|r| r.has_synced() && !r.instrumental && !r.foreign_script())
     }
 
     /// Whether a record answers the lookup (lyrics or a definite "instrumental").
@@ -966,6 +1054,26 @@ mod pure {
         }
 
         #[test]
+        fn old_or_unchecked_latin_hits_are_checked_once() {
+            let now = 1_800_000_000;
+            let hit = || Some(rec(Some(SYNCED), Some(PLAIN), false));
+            let old = |record| CacheEntry { lookup: 3, ..CacheEntry::new(record, now - 3600) };
+            // Shown at once, and checked.
+            assert!(is_fresh(&old(hit()), now));
+            assert!(needs_check(&old(hit())));
+            assert!(needs_check(&CacheEntry::unchecked(rec(Some(SYNCED), None, false), now)));
+            assert!(is_fresh(&CacheEntry::unchecked(rec(Some(SYNCED), None, false), now), now));
+            // Checked, picked by hand, instrumental, plain, a miss or in its
+            // own script already: left alone.
+            assert!(!needs_check(&CacheEntry::new(hit(), now)));
+            assert!(!needs_check(&CacheEntry { tried: vec![7], ..old(hit()) }));
+            assert!(!needs_check(&old(Some(rec(None, None, true)))));
+            assert!(!needs_check(&old(Some(rec(None, Some(PLAIN), false)))));
+            assert!(!needs_check(&old(None)));
+            assert!(!needs_check(&old(Some(rec(Some("[00:01.00]첫 번째 줄\n"), None, false)))));
+        }
+
+        #[test]
         fn cache_entry_roundtrips() {
             let e = CacheEntry::new(Some(rec(Some("[00:01.00]x"), Some("x"), false)), 42);
             let json = serde_json::to_string(&e).unwrap();
@@ -1021,6 +1129,50 @@ mod trouble_tests {
         for msg in ["LRCLIB error 404", "LRCLIB error 429", "LRCLIB error", "Unexpected reply from LRCLIB", "Lyrics are unavailable", ""] {
             assert!(!lrclib_trouble(msg), "{msg}");
         }
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// Run by hand (`--ignored --nocapture`): the real lookup against LRCLIB,
+    /// with an empty cache, printing what would be delivered.
+    #[test]
+    #[ignore = "asks LRCLIB"]
+    fn the_songs_own_language_comes_first() {
+        let dir = std::env::temp_dir().join(format!("hihu-lyrics-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = channel();
+        let sink = EventSink::new(tx, crate::events::SendHwnd::new(Default::default()));
+        let shared = Arc::new(Shared::default());
+        let mut w = Worker { shared, sink, cache_dir: dir.clone(), client: None, last_request: None, blocked_until: None, writes: 0, check: None };
+        // As a player would report them: album and length.
+        for (title, artist, album, duration_s) in [("Love Options", "BESTie", "Love Options", 194), ("Yellow", "Coldplay", "Parachutes", 269), ("Separuh Nafas", "Dewa 19", "Bintang Lima", 222)] {
+            let q = TrackQuery { title: title.into(), artist: artist.into(), album: album.into(), duration_s };
+            let job = Job { track_key: title.into(), query: q, browser: false, attempt: 0, other: false };
+            w.shared.lock().newest_key = job.track_key.clone();
+            w.process(job);
+            println!("== {artist} - {title} ({duration_s} s)");
+            for ev in rx.try_iter() {
+                if let AppEvent::Lyrics { result: LyricsResult::Found { lyrics, .. }, .. } = ev {
+                    let first: Vec<&str> = lyrics.lines.iter().map(|l| l.text.as_str()).filter(|t| !t.is_empty()).skip(3).take(3).collect();
+                    let hangul = lyrics.lines.iter().filter(|l| l.text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))).count();
+                    println!("  delivered: synced={} lines={} hangul={hangul} {first:?}", lyrics.synced, lyrics.lines.len());
+                } else {
+                    println!("  delivered: not lyrics");
+                }
+            }
+            let cached = read_cache_for(&dir, &w_query(title, artist)).1.expect("cached");
+            println!("  cached: id={} lookup={}", cached.record.map_or(0, |r| r.id), cached.lookup);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn w_query(title: &str, artist: &str) -> TrackQuery {
+        TrackQuery { title: title.into(), artist: artist.into(), ..Default::default() }
     }
 }
 

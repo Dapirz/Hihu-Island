@@ -624,7 +624,7 @@ fn play_button(ui: &mut Ui, c: Point, playing: bool, enabled: bool) -> bool {
     let resp = ui.button(wid("media_play"), Rect::from_center(c, PLAY_D, PLAY_D));
     // A look with its own accent (Diorama's) plays in it; the others in white.
     let (rest, hover, press, glyph) = match ui.c.look().accent {
-        Some(a) => (a, Color::lerp(a, Color::white(1.0), 0.08), Color::lerp(a, Color::black(1.0), 0.15), palette::ON_ACCENT),
+        Some(a) => (a, Color::lerp(a, Color::white(1.0), 0.08), Color::lerp(a, Color::black(1.0), 0.15), ui.c.ink_on(a)),
         None => (palette::TEXT, Color::white(1.0), Color::white(0.82), Color::black(1.0)),
     };
     let (radius, fill) = if resp.pressed {
@@ -832,7 +832,7 @@ fn draw_nudge(ui: &mut Ui, col: Rect, credit: &str, other: Option<&str>, row_tak
         *below = Some(r.bottom() + 4.0);
     }
     let part = |ui: &mut Ui, id: &str, at: Rect, label: &str, click: bool| {
-        let resp = click.then(|| ui.button(wid(id), at.inset(-1.0, -4.0)));
+        let resp = click.then(|| ui.repeat_button(wid(id), at.inset(-1.0, -4.0)));
         let color = if resp.as_ref().is_some_and(|r| r.hovered) { palette::TEXT } else { palette::TEXT_DIM };
         ui.c.with_alpha(alpha, |c| c.text(label, at, &ts.color(color).center()));
         resp.is_some_and(|r| r.clicked)

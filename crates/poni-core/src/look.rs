@@ -12,8 +12,9 @@
 //!   white wash becomes an 8 % ink wash, the black island becomes the ground.
 //! * The palette's accents swap for the look's own, with a deeper shade for
 //!   text so small coloured labels stay readable on a light ground.
-//! * Anything else (album-art colours, `palette::ON_ACCENT`)
-//!   is left alone.
+//! * Anything else (album-art colours, the Windows accent) is left alone as a
+//!   shape, and as text is mixed toward the ink where the ground would swallow
+//!   it. `palette::ON_ACCENT` and `ON_ACCENT_DARK` are never touched.
 //!
 //! A look also says what the island is made of: Classic paints a solid
 //! ground, Glass draws liquid glass there (gfx and the glass shader)
@@ -166,6 +167,9 @@ pub const GLASS_LIGHT: Look = Look {
         Swap { from: palette::PURPLE, fill: Color::hex(0xAF52DE), text: Color::hex(0x8944AB) },
         Swap { from: palette::YELLOW, fill: Color::hex(0xFFCC00), text: Color::hex(0xA05A00) },
         Swap { from: palette::PINK, fill: Color::hex(0xFF2D55), text: Color::hex(0xD30F45) },
+        // Rose for the cuti bersama, so it still differs from the red date.
+        Swap { from: palette::HOLIDAY, fill: palette::HOLIDAY, text: Color::hex(0xC0261C) },
+        Swap { from: palette::LEAVE, fill: palette::LEAVE, text: Color::hex(0xA2487A) },
     ],
 };
 
@@ -226,6 +230,9 @@ pub const DIORAMA_DAY: Look = Look {
         Swap { from: palette::CYAN, fill: Color::hex(0x5AA2D6), text: Color::hex(0x26668F) },
         Swap { from: palette::PURPLE, fill: Color::hex(0x8B5CB8), text: Color::hex(0x6E3F99) },
         Swap { from: palette::PINK, fill: Color::hex(0xDE5C82), text: Color::hex(0xB03A60) },
+        // Rose for the cuti bersama, so it still differs from the red date.
+        Swap { from: palette::HOLIDAY, fill: palette::HOLIDAY, text: Color::hex(0xC0261C) },
+        Swap { from: palette::LEAVE, fill: palette::LEAVE, text: Color::hex(0xA2487A) },
     ],
 };
 
@@ -311,8 +318,33 @@ impl Look {
         self.map(c, true)
     }
 
+    /// [`Look::paint`] for the accent as a shape that says something by
+    /// itself (a ring, a caret, a bar): kept 3:1 from the ground. Faint tints
+    /// stay as faint as they are.
+    pub fn paint_accent(&self, c: Color) -> Color {
+        if self.is_classic() || c.a < 0.5 || self.swaps.iter().any(|s| same_rgb(s.from, c)) {
+            self.paint(c)
+        } else {
+            self.readable(c, 3.0)
+        }
+    }
+
+    /// Paints what it is given: Classic's black and white.
+    fn is_classic(&self) -> bool {
+        self.swaps.is_empty() && self.ground == CLASSIC.ground && self.ink == CLASSIC.ink
+    }
+
+    /// `c` mixed toward the ink until it is `target`:1 on the ground. What
+    /// goes on an accent fill stays: it isn't seen against the ground.
+    fn readable(&self, c: Color, target: f32) -> Color {
+        if same_rgb(c, palette::ON_ACCENT) || same_rgb(c, palette::ON_ACCENT_DARK) {
+            return c;
+        }
+        c.mix_until(self.ink, |c| c.contrast(self.ground) >= target)
+    }
+
     fn map(&self, c: Color, text: bool) -> Color {
-        if self.swaps.is_empty() && self.ground == CLASSIC.ground && self.ink == CLASSIC.ink {
+        if self.is_classic() {
             return c;
         }
         if c.r == c.g && c.g == c.b {
@@ -325,6 +357,9 @@ impl Look {
         }
         match self.swaps.iter().find(|s| same_rgb(s.from, c)) {
             Some(s) => (if text { s.text } else { s.fill }).with_alpha(c.a),
+            // A little over 4.5:1 on a dark ground: there words also sit on washes
+            // and cards lighter than it (a pill in the accent, Settings' groups).
+            None if text => self.readable(c, if self.light { 4.5 } else { 5.5 }),
             None => c,
         }
     }
@@ -335,8 +370,64 @@ fn same_rgb(a: Color, b: Color) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn hsv(h: f32, s: f32, v: f32) -> Color {
+        let f = |n: f32| {
+            let k = (n + h / 60.0) % 6.0;
+            v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+        };
+        Color::rgba(f(5.0), f(3.0), f(1.0), 1.0)
+    }
+
+    /// Windows' own accent colours (Settings > Personalisation > Colours).
+    const WINDOWS: [u32; 48] = [
+        0xFFB900, 0xFF8C00, 0xF7630C, 0xCA5010, 0xDA3B01, 0xEF6950, 0xD13438, 0xFF4343, 0xE74856, 0xE81123, 0xEA005E, 0xC30052,
+        0xE3008C, 0xBF0077, 0xC239B3, 0x9A0089, 0x0078D4, 0x0063B1, 0x8E8CD8, 0x6B69D6, 0x8764B8, 0x744DA9, 0xB146C2, 0x881798,
+        0x0099BC, 0x2D7D9A, 0x00B7C3, 0x038387, 0x00B294, 0x018574, 0x00CC6A, 0x10893E, 0x7A7574, 0x5D5A58, 0x68768A, 0x515C6B,
+        0x567C73, 0x486860, 0x498205, 0x107C10, 0x767676, 0x4C4A48, 0x69797E, 0x4A5459, 0x647C64, 0x525E54, 0x847545, 0x7E735F,
+    ];
+
+    #[test]
+    fn every_accent_reads_in_every_look() {
+        let mut colours: Vec<Color> = WINDOWS.iter().map(|&h| Color::hex(h)).collect();
+        for h in 0..24 {
+            for s in 0..=5 {
+                for v in 0..=5 {
+                    colours.push(hsv(h as f32 * 15.0, s as f32 / 5.0, v as f32 / 5.0));
+                }
+            }
+        }
+        // Aurora's deepest ground as it comes (Custom goes to 0.045).
+        let aurora = Color::hex(0x26215C);
+        for windows in colours {
+            // As the app holds it: lifted for the dark islands, as it is for
+            // Glass. Either may be on light or dark glass (the Settings window).
+            let (lifted, base) = (windows.for_dark_accent(), windows.off_grey());
+            assert!(lifted.contrast(aurora) >= 4.5, "{windows:?} on Aurora");
+            for (look, accent) in [(&CLASSIC, lifted), (&SMOKE, lifted), (&PILL, lifted), (&GLASS_DARK, base), (&GLASS_DARK, lifted), (&GLASS_LIGHT, base), (&GLASS_LIGHT, lifted), (&DIORAMA_DAY, base), (&DIORAMA_NIGHT, base)] {
+                let said = format!("{windows:?} on {:?}", look.ground);
+                assert!(look.paint_text(accent).contrast(look.ground) >= 4.5, "text {said}");
+                assert!(look.paint_accent(accent).contrast(look.ground) >= 3.0, "shape {said}");
+                let fill = look.paint_accent(accent);
+                let ink = palette::ink_on(fill);
+                assert!(fill.contrast(Color::lerp(fill, ink, ink.a)) >= 3.5, "ink {said}");
+                // What goes on a fill is never judged against the ground.
+                assert_eq!(look.paint_text(palette::ON_ACCENT), palette::ON_ACCENT);
+                assert_eq!(look.paint_text(palette::ON_ACCENT_DARK), palette::ON_ACCENT_DARK);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cuti_bersama_reads_and_stays_apart_from_a_red_date() {
+        for look in [&GLASS_LIGHT, &DIORAMA_DAY] {
+            let (red, leave) = (look.paint_text(palette::HOLIDAY), look.paint_text(palette::LEAVE));
+            assert!(red.contrast(look.ground) >= 4.5 && leave.contrast(look.ground) >= 4.5);
+            assert!(leave.b > leave.g + 0.1 && red.b < 0.2, "rose against red");
+        }
+    }
 
     #[test]
     fn classic_paints_what_it_is_given() {

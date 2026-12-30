@@ -775,6 +775,8 @@ pub struct Gfx {
     embedded_tried: bool,
     /// How content is painted (the theme).
     look: &'static Look,
+    /// The app's accent ([`Canvas::painted`]).
+    accent: Color,
     /// The island's ground this frame ([`Gfx::set_ground`]).
     ground: Ground,
     formats: HashMap<(u32, Weight, bool), IDWriteTextFormat>,
@@ -958,6 +960,7 @@ impl Gfx {
                 embedded: None,
                 embedded_tried: false,
                 look: &look::CLASSIC,
+                accent: palette::BLUE,
                 ground: Ground::Flat(palette::ISLAND),
                 formats: HashMap::new(),
                 layouts: HashMap::new(),
@@ -1026,8 +1029,10 @@ impl Gfx {
     }
 
     /// Paint with `look` from the next frame on. A new font throws away the
-    /// cached text formats and layouts.
-    pub fn set_look(&mut self, look: &'static Look) {
+    /// cached text formats and layouts. `accent` is the app's, which shapes
+    /// keep visible on the look's ground.
+    pub fn set_look(&mut self, look: &'static Look, accent: Color) {
+        self.accent = accent;
         if std::ptr::eq(self.look, look) {
             return;
         }
@@ -1834,8 +1839,24 @@ impl<'a> Canvas<'a> {
         std::mem::replace(&mut self.snap_text, on)
     }
 
+    /// The colour a shape asked for in `c` is painted.
+    pub fn painted(&self, c: Color) -> Color {
+        let a = self.g.accent;
+        // Nearly: a lerp that has arrived at the accent is it too.
+        if (c.r - a.r).abs() + (c.g - a.g).abs() + (c.b - a.b).abs() < 1e-3 {
+            self.g.look.paint_accent(c)
+        } else {
+            self.g.look.paint(c)
+        }
+    }
+
+    /// [`palette::ink_on`] a fill asked for in `fill`, as it is painted.
+    pub fn ink_on(&self, fill: Color) -> Color {
+        palette::ink_on(self.painted(fill))
+    }
+
     fn set_brush(&self, c: Color) {
-        let c = self.g.look.paint(c);
+        let c = self.painted(c);
         unsafe { self.g.brush.SetColor(&d2d_color(c.mul_alpha(self.alpha))) };
     }
 

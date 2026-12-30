@@ -406,7 +406,7 @@ fn draw_list(ui: &mut Ui, st: &mut AppState, page: Rect, list: Rect, apps: &[(St
         let name_x = icon.right() + 10.0;
         ui.c.text(&a.name, Rect::new(name_x, y, (bar_x - 12.0 - name_x).max(0.0), ROW_H), &TextStyle::body());
         ui.c.fill_rrect(Rect::new(bar_x, cy - 3.0, bar_w, 6.0), 3.0, Color::white(0.08));
-        ui.c.fill_rrect(Rect::new(bar_x, cy - 3.0, fill, 6.0), 3.0, Color::lerp(Color::white(0.45), st.accent, lead));
+        ui.c.fill_rrect(Rect::new(bar_x, cy - 3.0, fill, 6.0), 3.0, Color::lerp(ui.c.painted(Color::white(0.45)), ui.c.painted(st.accent), lead));
         ui.c.text(&dur, Rect::new(list.right() - dur_w, y, dur_w, ROW_H), &dur_st);
     }
     ui.c.set_alpha(base);

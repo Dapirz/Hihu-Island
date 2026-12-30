@@ -67,7 +67,7 @@ pub fn access_look(access: NotifyAccess) -> (&'static str, Vec<Button>) {
     use crate::commands::NotifyCmd;
     match access {
         NotifyAccess::Unknown => ("Checking with Windows\u{2026}", vec![]),
-        NotifyAccess::NoPackage => ("Windows lets only the Microsoft Store copy read notifications.", vec![]),
+        NotifyAccess::NoPackage => ("Set it up first: Start menu \u{203a} Hihu Island - set up Notifications.", vec![]),
         NotifyAccess::Ask => ("Windows asks you once before the island can read notifications.", vec![("Allow", NotifyCmd::Ask, true)]),
         NotifyAccess::Asking => ("Answer Windows' question to go on.", vec![]),
         NotifyAccess::Unanswered => ("Windows got no answer. Ask again, or turn it on in Windows' settings.", vec![("Ask again", NotifyCmd::Ask, true), SETTINGS]),

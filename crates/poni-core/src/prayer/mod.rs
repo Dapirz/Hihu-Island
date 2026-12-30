@@ -47,6 +47,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::datetime::{civil_from_days, days_from_civil};
+use crate::settings::PrayerSound;
 use adhan::{HighLatitudeRule, Params};
 pub use point::{accurate_enough, parse_point, round_point, EXACT_ACCURACY_M};
 pub use world::World;
@@ -868,6 +869,12 @@ pub fn qibla(lat: f64, lng: f64) -> f64 {
 /// hold a `LocalDateTime`).
 pub fn day_number(y: i32, m: u8, d: u8) -> i64 {
     days_from_civil(y, m, d)
+}
+
+/// Whether a prayer's time pauses the music. `sound` is what the moment will
+/// play: Silent when that's the setting, or it's late or hidden.
+pub fn pauses_music(sound: PrayerSound, enabled: bool, playing: bool) -> bool {
+    enabled && playing && sound != PrayerSound::Silent
 }
 
 #[cfg(test)]

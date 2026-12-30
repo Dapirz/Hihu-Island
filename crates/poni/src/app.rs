@@ -1072,7 +1072,7 @@ impl App {
 
 /// Diorama's own accent (which its day and night looks paint as theirs),
 /// Windows' accent colour otherwise.
-fn theme_accent(theme: Theme) -> Color {
+pub(crate) fn theme_accent(theme: Theme) -> Color {
     if theme == Theme::Diorama {
         poni_core::look::DIORAMA_ACCENT
     } else if theme == Theme::Glass {

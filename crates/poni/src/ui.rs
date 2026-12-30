@@ -319,6 +319,17 @@ impl<'a, 'g> Ui<'a, 'g> {
     /// Round icon button with hover/pressed background.
     pub fn icon_button(&mut self, id: WidgetId, r: Rect, icon: Icon, color: Color, icon_size: f32) -> Resp {
         let resp = self.button(id, r);
+        self.icon_face(id, r, icon, color, icon_size, resp)
+    }
+
+    /// An [`Ui::icon_button`] that is pressed several times in a row (a
+    /// stepper, a month arrow): see [`Ui::repeat_button`].
+    pub fn repeat_icon_button(&mut self, id: WidgetId, r: Rect, icon: Icon, color: Color, icon_size: f32) -> Resp {
+        let resp = self.repeat_button(id, r);
+        self.icon_face(id, r, icon, color, icon_size, resp)
+    }
+
+    fn icon_face(&mut self, id: WidgetId, r: Rect, icon: Icon, color: Color, icon_size: f32, resp: Resp) -> Resp {
         let k = self.wash(id, resp.hovered, resp.pressed);
         let bg = if resp.pressed { palette::SURFACE_PRESSED } else { palette::SURFACE_HOVER.mul_alpha(k) };
         if bg.a > 0.0 {
