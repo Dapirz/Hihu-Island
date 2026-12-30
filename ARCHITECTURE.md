@@ -273,7 +273,7 @@ as the fallback). So the repository must stay public and that folder must stay p
 `hihu.exe --selftest <dir>` drives the real app through scripted scenes with fake data and
 writes a screenshot of each and `report.json` with layout and frame-time checks; exit code
 0 means all passed. It keeps its files in `<dir>\home`, starts no services and uses its own
-mutex, so it can run beside the installed copy. `PONI_SELFTEST_*` variables pick the theme,
+mutex, so it can run beside the installed copy. `PONI_SELFTEST_*` variables pick the theme, page width,
 DPI, lyrics language and more (the top of `selftest.rs`). `tools/selftest_diff.py` compares
 two runs pixel by pixel.
 

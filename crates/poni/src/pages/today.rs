@@ -451,6 +451,17 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
     // and how often it comes, each where the one before ends.
     let add_y = r.bottom() - PILL_SMALL - 2.0;
     let ctl_y = add_y - PILL_SMALL - 6.0;
+    // The pills as wide as they are with their icons, to see what has to give.
+    let remind = st.ui.cal_remind.unwrap_or(Some(10));
+    let timed = st.ui.cal_time.is_some() || agenda::split_time(&st.ui.cal_input).0.is_some();
+    let rlabel = agenda::bell_label(remind, timed);
+    let every = st.ui.cal_every;
+    let label = every.short();
+    let time_w = ui.pill_width(&time_label(st.ui.cal_time), true, true);
+    let bell_w = ui.pill_width(&rlabel, true, true);
+    let pw = ui.pill_width(&label, false, true);
+    let widest = ui.pill_width("Monthly", false, true).max(pw);
+    let fit = ctl_row(r.w + 6.0, st.calendar_tasks(), time_w, st.ui.cal_time.is_some(), bell_w, widest);
     // What it makes: an event, or (with tasks on the calendar) a task due this day.
     let x0 = if st.calendar_tasks() {
         let kind = Rect::new(r.x - 2.0, ctl_y, PILL_SMALL + 4.0, PILL_SMALL);
@@ -458,37 +469,33 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
         if ui.pill(wid("today.kind"), kind, "", Some(kind_icon), PillStyle::Utility).clicked {
             st.ui.cal_task = !st.ui.cal_task;
         }
-        kind.right() + 6.0
+        kind.right() + CTL_GAP
     } else {
         st.ui.cal_task = false;
         r.x - 2.0
     };
-    let x = draw_time_picker(ui, st, x0, ctl_y);
+    let x = draw_time_picker(ui, st, x0, ctl_y, fit.time_icon);
     // The reminder: off, at its time, or a while before. An all-day one
     // comes in the morning, so it only goes off and on.
-    let remind = st.ui.cal_remind.unwrap_or(Some(10));
-    let timed = st.ui.cal_time.is_some() || agenda::split_time(&st.ui.cal_input).0.is_some();
-    let rlabel = agenda::bell_label(remind, timed);
-    let bw = ui.pill_width(&rlabel, true, true);
-    let bell = Rect::new(x + 6.0, ctl_y, bw, PILL_SMALL);
+    let bw = if fit.bell_icon { bell_w } else { bell_w - PILL_ICON };
+    let bell = Rect::new(x + CTL_GAP, ctl_y, bw, PILL_SMALL);
     let bell_style = if remind.is_some() { PillStyle::UtilityAccent(st.accent) } else { PillStyle::Utility };
-    if ui.pill(wid("today.remind"), bell, &rlabel, Some(Icon::Bell), bell_style).clicked {
+    if ui.pill(wid("today.remind"), bell, &rlabel, fit.bell_icon.then_some(Icon::Bell), bell_style).clicked {
         st.ui.cal_lead = remind.or(st.ui.cal_lead);
         st.ui.cal_remind = Some(agenda::next_remind(remind, timed, st.ui.cal_lead.unwrap_or(10)));
     }
     // How often (a task's too: checked, it moves on to its next day).
-    let every = st.ui.cal_every;
-    let label = every.short();
-    let pw = ui.pill_width(&label, false, true);
-    let pill = Rect::new(bell.right() + 6.0, ctl_y, pw, PILL_SMALL);
+    // Where the row has no room for it: at the add line's right end, its
+    // left edge the same whatever it says.
+    let (every_x, every_y) = if fit.repeat_below { (r.right() - STEPPERS - widest, add_y) } else { (bell.right() + CTL_GAP, ctl_y) };
+    let pill = Rect::new(every_x, every_y, pw, PILL_SMALL);
     if ui.pill(wid("today.every"), pill, &label, None, PillStyle::Utility).clicked {
         st.ui.cal_every = every.next_kind();
     }
-    // Its count, where there's room for it.
-    if every != Every::Once && pill.right() + 2.0 + 44.0 <= r.right() + 4.0 {
+    if every != Every::Once {
         let n = every.count();
-        let minus = Rect::new(pill.right() + 2.0, ctl_y + 3.0, 22.0, 22.0);
-        let plus = Rect::new(minus.right(), ctl_y + 3.0, 22.0, 22.0);
+        let minus = Rect::new(pill.right() + 2.0, every_y + 3.0, 22.0, 22.0);
+        let plus = Rect::new(minus.right(), every_y + 3.0, 22.0, 22.0);
         if ui.icon_button(wid("today.every.minus"), minus, Icon::Minus, palette::TEXT_DIM, 11.0).clicked {
             st.ui.cal_every = every.with_count(n.saturating_sub(1));
         }
@@ -496,13 +503,17 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
             st.ui.cal_every = every.with_count(n + 1);
         }
     }
-    let input = Rect::new(r.x - 6.0, add_y, (r.right() - r.x + 6.0).max(0.0), PILL_SMALL);
+    let input_end = if fit.repeat_below { every_x - CTL_GAP } else { r.right() };
+    let input = Rect::new(r.x - 6.0, add_y, (input_end - r.x + 6.0).max(0.0), PILL_SMALL);
     let accent = st.accent;
-    let placeholder = match (st.ui.cal_editing, st.ui.cal_task) {
-        (Some(_), _) => "Edit, Enter to save",
-        (None, true) => "Add a task due this day",
-        (None, false) => "Add an event",
+    let (long, short) = match (st.ui.cal_editing, st.ui.cal_task) {
+        (Some(_), _) => ("Edit, Enter to save", "Edit"),
+        (None, true) => ("Add a task due this day", "Add a task"),
+        (None, false) => ("Add an event", "Add event"),
     };
+    // The text starts 36 in and stops 10 short of the field's end.
+    let fits = ui.c.measure(long, &TextStyle::body(), 400.0).0 <= input.w - 46.0;
+    let placeholder = if fits { long } else { short };
     let resp = ui.text_input_row(wid("today.input"), input, &mut st.ui.cal_input, placeholder, MAX_TITLE, accent, Some(Icon::Plus));
     if resp.cancelled {
         if st.ui.cal_editing.is_some() {
@@ -563,13 +574,13 @@ fn draw_panel(ui: &mut Ui, st: &mut AppState, r: Rect, today: (i32, u8, u8), pic
 /// mark from now), − and + a step each, the wheel over it too; a click on
 /// the time goes back to all day.
 /// Returns where it ends.
-fn draw_time_picker(ui: &mut Ui, st: &mut AppState, x: f32, y: f32) -> f32 {
+fn draw_time_picker(ui: &mut Ui, st: &mut AppState, x: f32, y: f32, icon: bool) -> f32 {
     let time = st.ui.cal_time;
-    let label = time.map_or("All day".to_string(), agenda::fmt_time);
-    let w = ui.pill_width(&label, true, true);
+    let label = time_label(time);
+    let w = ui.pill_width(&label, icon, true);
     let r = Rect::new(x, y, w, PILL_SMALL);
     let style = if time.is_some() { PillStyle::UtilityAccent(st.accent) } else { PillStyle::Utility };
-    if ui.pill(wid("today.time"), r, &label, Some(Icon::Clock), style).clicked {
+    if ui.pill(wid("today.time"), r, &label, icon.then_some(Icon::Clock), style).clicked {
         st.ui.cal_time = match time {
             Some(_) => None,
             None => {
@@ -598,6 +609,38 @@ fn draw_time_picker(ui: &mut Ui, st: &mut AppState, x: f32, y: f32) -> f32 {
     plus.right()
 }
 
+fn time_label(time: Option<u16>) -> String {
+    time.map_or("All day".to_string(), agenda::fmt_time)
+}
+
+/// Where Today's controls go: the repeat on the row or at the add line's
+/// end, and which pills keep their icons. No −/+ is ever left out.
+#[derive(Debug, PartialEq)]
+struct CtlRow {
+    repeat_below: bool,
+    time_icon: bool,
+    bell_icon: bool,
+}
+
+/// `room`: the row's width. `kind`: the Event/Task button is there. `time`
+/// and `bell`: those pills with their icons; `timed`: the time has its −/+.
+/// `repeat`: the widest the repeat pill gets, so it doesn't jump from under
+/// the pointer as clicks change it (its −/+ are counted even for Once).
+fn ctl_row(room: f32, kind: bool, time: f32, timed: bool, bell: f32, repeat: f32) -> CtlRow {
+    let kind = if kind { PILL_SMALL + 4.0 + CTL_GAP } else { 0.0 };
+    let first = kind + time + if timed { STEPPERS } else { 0.0 } + CTL_GAP + bell;
+    if first + CTL_GAP + repeat + STEPPERS <= room {
+        return CtlRow { repeat_below: false, time_icon: true, bell_icon: true };
+    }
+    let time_icon = first <= room;
+    CtlRow { repeat_below: true, time_icon, bell_icon: time_icon || first - PILL_ICON <= room }
+}
+
+/// What a small pill's icon adds to its width, and a −/+ pair after a pill.
+const PILL_ICON: f32 = 19.0;
+const STEPPERS: f32 = 46.0;
+const CTL_GAP: f32 = 6.0;
+
 /// A button inside the day's list as it's scrolled (not cut by its edge).
 fn in_list(b: Rect, list: Rect) -> bool {
     b.y >= list.y && b.bottom() <= list.bottom()
@@ -617,5 +660,17 @@ mod tests {
         assert_eq!(left_words(0), "Today");
         assert_eq!(left_words(1), "Tomorrow");
         assert_eq!(left_words(31), "31 days");
+    }
+
+    #[test]
+    fn the_control_row_moves_the_repeat_down_before_it_drops_an_icon() {
+        // Kind 38, time with −/+ 122, bell 88 = 254; the repeat takes 6 + 72 + 46.
+        let row = |room| ctl_row(room, true, 76.0, true, 88.0, 72.0);
+        let fit = |repeat_below, time_icon, bell_icon| CtlRow { repeat_below, time_icon, bell_icon };
+        assert_eq!(row(378.0), fit(false, true, true));
+        assert_eq!(row(377.0), fit(true, true, true));
+        assert_eq!(row(254.0), fit(true, true, true));
+        assert_eq!(row(253.0), fit(true, false, true));
+        assert_eq!(row(234.0), fit(true, false, false));
     }
 }

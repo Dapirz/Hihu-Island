@@ -173,6 +173,8 @@ pub(crate) struct Anim {
     scroll_vel: f32,
     /// Lyrics credit opacity (0..1), following the pointer over the column.
     credit_k: f32,
+    /// Where the timing's buttons end when they sit over the lines.
+    nudge_below: Option<f32>,
     /// Steady playback clock for synced lyrics (eases over jumpy reports).
     pub(crate) clock: LyricClock,
     /// Keeps the karaoke fill from stepping back.
@@ -779,9 +781,10 @@ pub(crate) fn draw_lyrics(
             out.other_copy = draw_other(ui, col, &credit, &lyr.other_note, k);
         }
     }
+    a.nudge_below = None;
     if let Some(ms) = ctx.device_ms.filter(|_| out.synced && a.credit_k > 0.0) {
         let note = if other { Some(lyr.other_note.as_str()) } else { None };
-        out.device_ms = draw_nudge(ui, col, &credit, note, ctx.offer.is_some(), ms, smoothstep(a.credit_k));
+        out.device_ms = draw_nudge(ui, col, &credit, note, ctx.offer.is_some(), ms, smoothstep(a.credit_k), &mut a.nudge_below);
     }
     out
 }
@@ -811,7 +814,7 @@ fn draw_other(ui: &mut Ui, col: Rect, credit: &str, note: &str, alpha: f32) -> b
 /// left of "Wrong lyrics?" (`other`: its note) where all fit, else at the
 /// column's top. As Settings' Timing: + shows the lines later; a click on the
 /// value takes it back to none. Returns the new shift.
-fn draw_nudge(ui: &mut Ui, col: Rect, credit: &str, other: Option<&str>, row_taken: bool, ms: i32, alpha: f32) -> Option<i32> {
+fn draw_nudge(ui: &mut Ui, col: Rect, credit: &str, other: Option<&str>, row_taken: bool, ms: i32, alpha: f32, below: &mut Option<f32>) -> Option<i32> {
     let ts = TextStyle::caption();
     let cw = ui.c.measure(credit, &ts, col.w).0;
     // What "Wrong lyrics?" takes, when `draw_other` finds room for it.
@@ -825,6 +828,8 @@ fn draw_nudge(ui: &mut Ui, col: Rect, credit: &str, other: Option<&str>, row_tak
         // Over the lines: a backing keeps it readable.
         let ground = ui.c.ground_at(r.center().y).with_alpha(0.85);
         ui.c.with_alpha(alpha, |c| c.fill_rrect(r.inset(-3.0, -1.0), 7.0, ground));
+        // The lines take no click where its buttons are (r.inset(-1, -4)).
+        *below = Some(r.bottom() + 4.0);
     }
     let part = |ui: &mut Ui, id: &str, at: Rect, label: &str, click: bool| {
         let resp = click.then(|| ui.button(wid(id), at.inset(-1.0, -4.0)));
@@ -1212,7 +1217,9 @@ fn draw_synced(
             continue;
         }
         let cy = y + row.h / 2.0;
-        let fade = smoothstep((cy - vp.y).min(vp.bottom() - cy) / EDGE_FADE);
+        // Under the timing's buttons the lines fade out as at the top edge.
+        let top = a.nudge_below.map_or(vp.y, |y| y.max(vp.y));
+        let fade = smoothstep((cy - top).min(vp.bottom() - cy) / EDGE_FADE);
         if fade <= 0.01 {
             continue;
         }
@@ -1224,7 +1231,7 @@ fn draw_synced(
         let is_line = row.r >= off;
         if ctx.can_seek && is_line && fade > 0.4 {
             let pill = Rect::new(vp.x - 8.0, y - 3.0, row.w + 16.0, row.h + 6.0);
-            let resp = ui.button(wid_n("media_lyric", row.r as u64), intersect(pill, wide));
+            let resp = ui.button(wid_n("media_lyric", row.r as u64), intersect(pill, Rect::new(wide.x, top, wide.w, wide.bottom() - top)));
             if resp.hovered {
                 let bg = if resp.pressed { 0.12 } else { 0.07 };
                 ui.c.fill_rrect(pill, 8.0, Color::white(bg * fade));

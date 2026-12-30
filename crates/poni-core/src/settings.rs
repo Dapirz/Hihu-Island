@@ -318,6 +318,11 @@ pub struct LockApp {
     pub name: String,
 }
 
+/// The narrowest the open island can be set (DIPs): the smallest step of 20
+/// at which every page keeps all its buttons, none overlapping (the
+/// self-test's `buttons-apart` and `header-buttons` checks).
+pub const EXPANDED_WIDTH_MIN: f32 = 520.0;
+
 /// How many audio outputs keep a lyrics shift of their own.
 pub const DEVICE_OFFSETS: usize = 16;
 
@@ -898,7 +903,7 @@ impl Settings {
         if !self.expanded_width.is_finite() {
             self.expanded_width = 560.0;
         }
-        self.expanded_width = self.expanded_width.clamp(480.0, 900.0);
+        self.expanded_width = self.expanded_width.clamp(EXPANDED_WIDTH_MIN, 900.0);
         self.island_x = self.island_x.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0));
         let p = &mut self.pomodoro;
         p.focus_min = p.focus_min.clamp(1, 180);
@@ -1224,6 +1229,9 @@ mod tests {
         let s = Settings { expanded_width: 5000.0, hover_delay_ms: 99999, ..Default::default() }.sanitized();
         assert_eq!(s.expanded_width, 900.0);
         assert_eq!(s.hover_delay_ms, 2000);
+        // A file from when it could be narrower comes up at the narrowest.
+        let narrow = Settings { expanded_width: 480.0, ..Default::default() }.sanitized();
+        assert_eq!(narrow.expanded_width, EXPANDED_WIDTH_MIN);
     }
 
     #[test]

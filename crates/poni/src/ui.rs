@@ -481,15 +481,27 @@ impl<'a, 'g> Ui<'a, 'g> {
             }
         };
         let st = TextStyle::new(crate::gfx::ts::BODY);
+        // How far in the caret is; past the field's end the words slide left
+        // under it, so what is being typed stays in sight.
+        let caret_w = if focused {
+            let before: String = buf.chars().take(self.input.caret).collect();
+            if before.is_empty() { 0.0 } else { self.c.measure(&before, &st, 10_000.0).0 }
+        } else {
+            0.0
+        };
+        let slid = (caret_w + 2.0 - inner.w).max(0.0);
         if buf.is_empty() {
             self.c.text(placeholder, inner, &st.color(palette::TEXT_FAINT));
+        } else if slid > 0.0 {
+            let w = self.c.measure(buf, &st, 10_000.0).0;
+            self.c.clip(inner);
+            self.c.text(buf, Rect::new(inner.x - slid, inner.y, w + 2.0, inner.h), &st);
+            self.c.unclip();
         } else {
             self.c.text(buf, inner, &st);
         }
         if focused {
-            let before: String = buf.chars().take(self.input.caret).collect();
-            let (w, _) = if before.is_empty() { (0.0, 0.0) } else { self.c.measure(&before, &st, 10_000.0) };
-            let x = (inner.x + w + 0.5).min(inner.right());
+            let x = (inner.x + caret_w + 0.5 - slid).min(inner.right());
             let cy = r.center().y;
             self.c.line(Point::new(x, cy - 8.0), Point::new(x, cy + 8.0), Color::white(0.9), 1.5);
         }

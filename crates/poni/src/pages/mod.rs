@@ -443,16 +443,29 @@ pub(crate) struct Tip {
 }
 
 /// Tab slots (x, width) of `tabs`, with `active` showing its label.
-fn tab_layout(ui: &mut Ui, x0: f32, tabs: &[PageKind], active: PageKind, label_st: &TextStyle, scale: f32) -> Vec<(f32, f32)> {
+fn tab_layout(ui: &mut Ui, x0: f32, tabs: &[PageKind], active: Option<PageKind>, label_st: &TextStyle, scale: f32) -> Vec<(f32, f32)> {
     let mut x = x0;
     tabs.iter()
         .map(|&p| {
-            let w = if p == active { snap(TAB_LABEL_X + ui.c.measure(p.title(), label_st, 200.0).0 + TAB_LABEL_END, scale) } else { TAB_W };
+            let w = if Some(p) == active { snap(TAB_LABEL_X + ui.c.measure(p.title(), label_st, 200.0).0 + TAB_LABEL_END, scale) } else { TAB_W };
             let slot = (snap(x, scale), w);
             x += w + TAB_GAP;
             slot
         })
         .collect()
+}
+
+/// Whether the selected tab is drawn as its icon alone, and whether the date
+/// shows, so the `buttons` left of the clock all fit. `label_end`: where the
+/// tabs end with the selected one named; `clock_left` and `date_left`: where
+/// the clock starts, and the date before it (`None`: the page has no date).
+fn header_fit(label_end: f32, clock_left: f32, date_left: Option<f32>, buttons: f32) -> (bool, bool) {
+    let fits = |left: f32| left - buttons > label_end + 8.0;
+    if date_left.is_some_and(|d| d > label_end + 40.0 && fits(d)) {
+        (false, true)
+    } else {
+        (!fits(clock_left), false)
+    }
 }
 
 /// Tabs on the left; pin, date and clock on the right. During a page switch
@@ -465,8 +478,30 @@ pub(crate) fn draw_header(ui: &mut Ui, st: &mut AppState, r: Rect, page: PageKin
     let from = tr.map_or(page, |t| t.from);
     let e = tr.map_or(1.0, |t| ease_out_cubic(t.t / TABS_END));
     let row = self::tabs(st);
-    let lay_from = tab_layout(ui, r.x, &row, from, &label_st, scale);
-    let lay_to = if from == page { lay_from.clone() } else { tab_layout(ui, r.x, &row, page, &label_st, scale) };
+
+    // The right side's widths first: the clock, and the date before it.
+    let right = r.right() - 6.0;
+    let time = fmt_clock(&st.local, st.settings.use_24h);
+    let time_st = TextStyle::body().weight(Weight::Semibold).tabular().right();
+    let tw = ui.c.measure(&time, &time_st, 200.0).0;
+    let date = fmt_date_short(&st.local);
+    let date_st = TextStyle::footnote().color(palette::TEXT_DIM).right();
+    let dw = ui.c.measure(&date, &date_st, 200.0).0;
+    let date_left = right - tw - DATE_GAP - dw;
+    // Where each page's bell, pin and gear wouldn't all fit, the date gives
+    // way first, then the selected tab's name.
+    let fit = |ui: &mut Ui, p: PageKind| {
+        let end = |ui: &mut Ui, active| tab_layout(ui, r.x, &row, active, &label_st, scale).last().map_or(r.x, |&(x, w)| x + w);
+        let bell = st.notifications_on() && (!st.recent.is_empty() || p == PageKind::Notifications);
+        let buttons = PIN_GAP + GEAR + GEAR_GAP + PIN + if bell { GEAR_GAP + PIN } else { 0.0 };
+        // Today shows the date large, so the header leaves it out there.
+        let date_left = (p != PageKind::Today).then_some(date_left);
+        header_fit(end(ui, Some(p)), right - tw, date_left, buttons)
+    };
+    let (from_icon, from_date) = fit(ui, from);
+    let (to_icon, to_date) = fit(ui, page);
+    let lay_from = tab_layout(ui, r.x, &row, (!from_icon).then_some(from), &label_st, scale);
+    let lay_to = if from == page { lay_from.clone() } else { tab_layout(ui, r.x, &row, (!to_icon).then_some(page), &label_st, scale) };
     let tabs: Vec<Rect> =
         (0..row.len()).map(|i| Rect::new(lerp(lay_from[i].0, lay_to[i].0, e), cy - TAB_H / 2.0, lerp(lay_from[i].1, lay_to[i].1, e), TAB_H)).collect();
     // A page that isn't in the row counts as the first tab.
@@ -513,21 +548,12 @@ pub(crate) fn draw_header(ui: &mut Ui, st: &mut AppState, r: Rect, page: PageKin
     }
 
     // Right side: the clock ends on the content column's right edge (where
-    // every page's trailing control ends). Today already shows the date
-    // large, so the header leaves it out there.
-    let right = r.right() - 6.0;
-    let time = fmt_clock(&st.local, st.settings.use_24h);
-    let time_st = TextStyle::body().weight(Weight::Semibold).tabular().right();
-    let tw = ui.c.measure(&time, &time_st, 200.0).0;
+    // every page's trailing control ends).
     ui.c.text(&time, Rect::new(right - tw - 4.0, r.y, tw + 4.0, r.h), &time_st);
     let mut left = right - tw;
 
-    let shows_date = |p: PageKind| if p == PageKind::Today { 0.0 } else { 1.0 };
-    let date_k = lerp(shows_date(from), shows_date(page), e);
-    let date = fmt_date_short(&st.local);
-    let date_st = TextStyle::footnote().color(palette::TEXT_DIM).right();
-    let dw = ui.c.measure(&date, &date_st, 200.0).0;
-    let date_left = left - DATE_GAP - dw;
+    let shows_date = |yes: bool| if yes { 1.0 } else { 0.0 };
+    let date_k = lerp(shows_date(from_date), shows_date(to_date), e);
     if date_k > 0.0 && date_left > tabs_end + 40.0 {
         let date_r = Rect::new(date_left - 2.0, r.y, dw + 2.0, r.h);
         ui.c.with_alpha(date_k, |c| c.text(&date, date_r, &date_st));
@@ -843,5 +869,17 @@ mod tests {
         // has three rows of switches since Clipboard history left).
         let st = state();
         assert!(content_height(PageKind::Settings, &st) <= TALLEST);
+    }
+
+    #[test]
+    fn the_header_gives_up_the_date_then_the_tab_name_to_keep_its_buttons() {
+        // Buttons 96 wide, the clock from 500, the date from 440.
+        assert_eq!(header_fit(300.0, 500.0, Some(440.0), 96.0), (false, true));
+        // The date leaves no room for the buttons: it goes.
+        assert_eq!(header_fit(340.0, 500.0, Some(440.0), 96.0), (false, false));
+        // Nor does that: the selected tab is its icon alone.
+        assert_eq!(header_fit(400.0, 500.0, Some(440.0), 96.0), (true, false));
+        // A page without the date.
+        assert_eq!(header_fit(300.0, 500.0, None, 96.0), (false, false));
     }
 }

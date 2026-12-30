@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn the_lyrics_column_is_classics_at_every_width() {
-        for width in [480.0f32, 620.0, 760.0, 900.0] {
+        for width in [poni_core::settings::EXPANDED_WIDTH_MIN, 620.0, 760.0, 900.0] {
             let w = width - 2.0 * crate::pages::PAD;
             let cols = columns(w, true, 1.0);
             // Classic: (w × share).min(w − art 104 − gap 16 − gap 20 − middle 176).

@@ -35,7 +35,8 @@ const SWITCHES_Y: f32 = 54.0;
 const ROW_H: f32 = 28.0;
 const COL_GAP: f32 = 24.0;
 /// A row's hover wash reaches this far past its text and switch.
-const ROW_BLEED: f32 = 8.0;
+/// A row's hover wash (and click area) reaches this far past it each side.
+pub(crate) const ROW_BLEED: f32 = 8.0;
 /// Pickers: the selection's inset in the track, and each choice's padding.
 /// Side by side, the theme and idle look pickers may close their choices up
 /// to SEG_PAD_MIN to fit their columns (the five themes, and the Pill

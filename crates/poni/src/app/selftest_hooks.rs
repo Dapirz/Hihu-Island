@@ -268,6 +268,22 @@ impl App {
         self.hits.iter().find(|h| h.id == id).map(|h| h.rect.center())
     }
 
+    /// Self-test: type into the field `id`, the caret after `caret`
+    /// characters; `None` lets go of it.
+    pub fn selftest_focus(&mut self, id: crate::ui::WidgetId, caret: Option<usize>) {
+        if let Some(caret) = caret {
+            self.input.focused = Some(id);
+            self.input.caret = caret;
+        } else if self.input.focused == Some(id) {
+            self.input.focused = None;
+        }
+    }
+
+    /// Self-test: the click areas of the last frame.
+    pub fn selftest_hits(&self) -> &[crate::ui::Hit] {
+        &self.hits
+    }
+
     /// Self-test: where the widget `id` was last drawn.
     pub fn selftest_hit_rect(&self, id: crate::ui::WidgetId) -> Option<poni_core::geom::Rect> {
         self.hits.iter().find(|h| h.id == id).map(|h| h.rect)

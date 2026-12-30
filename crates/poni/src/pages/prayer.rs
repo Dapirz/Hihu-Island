@@ -88,6 +88,12 @@ const SUN: Color = palette::ORANGE;
 const MOON: Color = Color::hex(0xB9AEF7);
 const FOOT_Y: f32 = 114.0;
 const FOOT_H: f32 = 28.0;
+/// The footer's words, fullest first: change the place, read the Quran, the
+/// countdown before each prayer. The first set that fits is drawn.
+const FOOTS: [[&str; 3]; 3] = [["Change place", "Read Quran", "10 min before"], ["Place", "Quran", "10 min before"], ["Place", "Quran", "10 min"]];
+/// Between the sound picker and the switch row, at least: 8 clear of the
+/// row's hover wash.
+const SWITCH_GAP: f32 = 8.0 + super::settings::ROW_BLEED;
 /// The picker: the search row, then two columns of results.
 const SEARCH_H: f32 = 32.0;
 const RESULT_H: f32 = 26.0;
@@ -216,34 +222,49 @@ fn draw_view(ui: &mut Ui, st: &mut AppState, area: Rect) {
     draw_day(ui, arc, &site, &times, day, now, next, accent);
 
     // ---- Footer. Left: Change place, Read Quran. Right, under the arc:
-    // what plays at prayer time, and the countdown before it.
+    // what plays at prayer time, and the countdown before it. On a narrow
+    // island the words shorten and the picker moves left.
     let fy = area.y + FOOT_Y;
     let py = fy + (FOOT_H - PILL_SMALL) / 2.0;
-    let change_w = ui.pill_width("Change place", false, true);
-    if ui.pill(wid("prayer.change"), Rect::new(x, py, change_w, PILL_SMALL), "Change place", None, PillStyle::Utility).clicked {
+    let names = SOUNDS.map(|s| s.1);
+    let picker_w = super::settings::picker_width(ui, &names);
+    let widths = FOOTS.map(|[change, read, before]| {
+        let change_w = ui.pill_width(change, false, true);
+        let read_w = ui.pill_width(read, true, true);
+        let bw = ui.c.measure(before, &TextStyle::body(), 200.0).0.ceil() + 10.0 + 30.0;
+        [change_w, read_w, bw]
+    });
+    let i = foot_set(&widths, picker_w, area.w);
+    let [change, read, before] = FOOTS[i];
+    let [change_w, read_w, bw] = widths[i];
+    if ui.pill(wid("prayer.change"), Rect::new(x, py, change_w, PILL_SMALL), change, None, PillStyle::Utility).clicked {
         st.prayer.picking = true;
         st.prayer.query.clear();
     }
-    let read_w = ui.pill_width("Read Quran", true, true);
-    if ui.pill(wid("prayer.quran"), Rect::new(x + change_w + 8.0, py, read_w, PILL_SMALL), "Read Quran", Some(Icon::Open), PillStyle::Utility).clicked {
+    if ui.pill(wid("prayer.quran"), Rect::new(x + change_w + 8.0, py, read_w, PILL_SMALL), read, Some(Icon::Open), PillStyle::Utility).clicked {
         st.cmd(Command::OpenUrl(QURAN.into()));
     }
 
-    let names = SOUNDS.map(|s| s.1);
     let sel = SOUNDS.iter().position(|s| s.0 == st.settings.prayer.sound).unwrap_or(1);
-    // Never over the two pills when the column narrows.
-    let sx = gx.max(x + change_w + 8.0 + read_w + COL_GAP);
+    // Under the arc where it fits, and never over the two pills.
+    let sx = gx.min(area.right() - bw - SWITCH_GAP - picker_w).max(x + change_w + 8.0 + read_w + COL_GAP);
     if let Some(i) = super::settings::picker(ui, "prayer.sound", sx, fy + 2.0, 24.0, &names, sel) {
         st.settings.prayer.sound = SOUNDS[i].0;
         st.cmd(Command::SaveSettings);
     }
-    let before = "10 min before";
-    let bw = ui.c.measure(before, &TextStyle::body(), 200.0).0.ceil() + 10.0 + 30.0;
     let on = st.settings.prayer.remind_before_min > 0;
     if super::settings::switch_row(ui, wid("prayer.before"), Rect::new(area.right() - bw, fy, bw, FOOT_H), before, Some(on), accent) {
         st.settings.prayer.remind_before_min = if on { 0 } else { 10 };
         st.cmd(Command::SaveSettings);
     }
+}
+
+/// Which of [`FOOTS`] an area `w` wide takes: the first whose two pills,
+/// picker (`picker_w`) and switch row fit side by side, else the shortest.
+/// `widths` holds each set's two pills and switch row.
+fn foot_set(widths: &[[f32; 3]; 3], picker_w: f32, w: f32) -> usize {
+    let fits = |&[change, read, switch]: &[f32; 3]| change + 8.0 + read + COL_GAP + picker_w + SWITCH_GAP + switch <= w;
+    widths.iter().position(fits).unwrap_or(widths.len() - 1)
 }
 
 /// The left column's width on an island `w` wide: [`LEFT_W`], less on a
@@ -975,11 +996,23 @@ mod tests {
     fn a_narrow_island_keeps_room_for_every_prayer_on_the_arc() {
         // The default island (620 wide, 584 inside): the full column.
         assert_eq!(left_width(584.0), LEFT_W);
-        // The narrowest (480): the column gives way, down to its floor.
-        let w = 444.0;
+        // The narrowest island: the column gives way, down to its floor.
+        let w = poni_core::settings::EXPANDED_WIDTH_MIN - 2.0 * crate::pages::PAD;
         let left = left_width(w);
         assert!(left < LEFT_W && left >= LEFT_MIN);
         assert!((w - left - COL_GAP) / 5.0 >= SLOT_MIN - 2.0, "{left}");
+    }
+
+    #[test]
+    fn the_footer_shortens_its_words_only_where_they_dont_fit() {
+        let widths = [[90.0, 100.0, 130.0], [55.0, 70.0, 130.0], [55.0, 70.0, 90.0]];
+        // The first set takes 90 + 8 + 100 + 12 + 150 + 16 + 130 = 506.
+        assert_eq!(foot_set(&widths, 150.0, 584.0), 0);
+        assert_eq!(foot_set(&widths, 150.0, 506.0), 0);
+        assert_eq!(foot_set(&widths, 150.0, 505.0), 1);
+        assert_eq!(foot_set(&widths, 150.0, 441.0), 1);
+        assert_eq!(foot_set(&widths, 150.0, 440.0), 2);
+        assert_eq!(foot_set(&widths, 150.0, 200.0), 2, "nothing fits: the shortest");
     }
 
     #[test]

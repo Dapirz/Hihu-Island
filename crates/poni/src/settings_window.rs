@@ -32,7 +32,7 @@ use crate::ui::{wid, wid_n, CursorKind, Hit, Input, MouseButton, PillStyle, Ui, 
 use crate::version::VERSION;
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::svgpath::Seg;
-use poni_core::settings::{AlarmSound, ALARM_TONES, AuroraColour, ColourFormat, IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Settings, Theme};
+use poni_core::settings::{AlarmSound, ALARM_TONES, AuroraColour, ColourFormat, IdleBattery, IdleStyle, MonitorChoice, PrayerFollow, PrayerSound, Settings, Theme, EXPANDED_WIDTH_MIN};
 use std::cell::RefCell;
 
 /// The card, in DIPs. Windows' window gives it room for its shadow and is
@@ -1141,7 +1141,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             Act::Pick(i) if i < CLOSED_SIZE.len() => s.island_scale_pct = CLOSED_SIZE[i].0,
             _ => return,
         },
-        Key::Width => s.expanded_width = (s.expanded_width + step as f32 * WIDTH_STEP).clamp(480.0, 900.0),
+        Key::Width => s.expanded_width = (s.expanded_width + step as f32 * WIDTH_STEP).clamp(EXPANDED_WIDTH_MIN, 900.0),
         Key::Display => match act {
             Act::Pick(i) if i < DISPLAYS.len() => s.monitor = DISPLAYS[i].0,
             _ => return,
@@ -2624,7 +2624,7 @@ fn draw_theme_preview(c: &mut Canvas, theme: Theme, screen: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poni_core::settings::Settings;
+    use poni_core::settings::{Settings, EXPANDED_WIDTH_MIN};
     use poni_core::store::Store;
 
     fn state() -> AppState {
@@ -2724,7 +2724,7 @@ mod tests {
             apply(&mut st, Key::PrayerCountdown, Act::Step(-1));
         }
         let s = &st.settings;
-        assert_eq!((s.expanded_width, s.pomodoro.focus_min, s.prayer.remind_before_min), (480.0, 1, 0));
+        assert_eq!((s.expanded_width, s.pomodoro.focus_min, s.prayer.remind_before_min), (EXPANDED_WIDTH_MIN, 1, 0));
         // Minutes go by five, and by one below five.
         assert_eq!((step_min(25, -1, 1, 180), step_min(5, -1, 1, 180), step_min(3, 1, 1, 180), step_min(5, 1, 1, 180)), (20, 4, 4, 10));
     }

@@ -40,6 +40,10 @@
 //! their own times), whenever CI runs it; PONI_SELFTEST_DIORAMA=night holds
 //! them at 21:30 instead: every scene in the night look.
 //!
+//! PONI_SELFTEST_WIDTH=<DIPs> opens every page that wide (the narrowest
+//! setting to 900; default 620), except the narrow Screen time scene, which
+//! stays at the narrowest.
+//!
 //! PONI_SELFTEST_PRAYER_AT=HH:MM shows the Prayer page at that time of the
 //! day (the other Prayer scenes stay 8 minutes before Ashar).
 //!
@@ -68,7 +72,7 @@ use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::lrc::{parse_lrc, Lyrics};
 use poni_core::prayer::{PlaceList, World};
 use poni_core::pomodoro::{Phase as PomoPhase, RunState};
-use poni_core::settings::{AuroraColour, IdleBattery, IdleStyle, PrayerFollow, Theme};
+use poni_core::settings::{AuroraColour, IdleBattery, IdleStyle, PrayerFollow, Theme, EXPANDED_WIDTH_MIN};
 use poni_core::shelf::ShelfItem;
 use poni_core::timeline::Timeline;
 use serde::Serialize;
@@ -625,7 +629,19 @@ enum Scene {
     ScreenPastDay,
     ScreenNarrow,
     AuroraTeal,
+    /// The widest states, for narrow islands: Today's row with every pill at
+    /// its longest ("Monthly", then "12 mos"), the Tasks date picker the same,
+    /// and the header with every tab, the bell, the pin and the gear.
+    TodayWidest,
+    TodayMonths,
+    TaskDueWidest,
+    HeaderFull,
+    /// The usual row: an event at a time, on time, monthly, no tasks on the
+    /// calendar, with a title longer than its field being typed.
+    TodayTyping,
 }
+
+const TYPED_TITLE: &str = "Dinner with the design team at the harbour";
 
 /// The weekly task the Today scene puts on the calendar.
 const WEEKLY_TASK: &str = "Gym";
@@ -655,6 +671,50 @@ fn drag_check(app: &mut App) -> (bool, String) {
         if clicked { "opened" } else { "stayed closed" }
     );
     (ok, detail)
+}
+
+/// Click areas that only graze each other: two 1 DIP hit insets meeting
+/// (the lyrics timing's "−", value and "+" sit side by side that way).
+const GRAZE: f32 = 2.0;
+/// A click area stays this far inside the open island's sides (the header
+/// starts 12 in, a row's wash reaches at most 10 past the content's 18).
+const EDGE: f32 = 6.0;
+
+/// No click area of the open page reaches past the island's sides, and no two
+/// overlap in part (one inside another is a button on a row). Pages cut a
+/// scrolled row's click area to its list themselves.
+fn buttons_apart(app: &App) -> Check {
+    let body = app.island_body();
+    let hits = app.selftest_hits();
+    let said = |r: Rect| format!("{:.0},{:.0} {:.0}x{:.0}", r.x - body.x, r.y - body.y, r.w, r.h);
+    let mut bad = Vec::new();
+    for (i, a) in hits.iter().enumerate() {
+        let r = a.rect;
+        if r.w <= 0.0 || r.h <= 0.0 {
+            continue;
+        }
+        if r.x < body.x + EDGE - 0.5 || r.right() > body.right() - EDGE + 0.5 {
+            bad.push(format!("{:x} [{}] past the side", a.id, said(r)));
+        }
+        for b in &hits[i + 1..] {
+            let q = b.rect;
+            let w = r.right().min(q.right()) - r.x.max(q.x);
+            let h = r.bottom().min(q.bottom()) - r.y.max(q.y);
+            let inside = |a: Rect, b: Rect| a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.right() <= b.right() + 0.5 && a.bottom() <= b.bottom() + 0.5;
+            if w.min(h) > GRAZE && !inside(r, q) && !inside(q, r) {
+                bad.push(format!("{:x} [{}] over {:x} [{}] by {w:.0}x{h:.0}", a.id, said(r), b.id, said(q)));
+            }
+        }
+    }
+    check("buttons-apart", bad.is_empty(), format!("{} click areas on {:.0} DIP: {}", hits.len(), body.w, bad.join("; ")))
+}
+
+/// The header keeps the pin and the gear, and the bell while it has something.
+fn header_buttons(app: &App) -> Check {
+    let has = |id: &str| app.selftest_hit_center(wid(id)).is_some();
+    let bell = app.st.notifications_on() && (!app.st.recent.is_empty() || app.st.page == PageKind::Notifications);
+    let ok = has("pin") && has(crate::pages::GEAR_ID) && (!bell || has("header.bell"));
+    check("header-buttons", ok, format!("pin {}, gear {}, bell {} (wanted {bell})", has("pin"), has(crate::pages::GEAR_ID), has("header.bell")))
 }
 
 /// Off the middle, the island is whole on the screen: dragged, where the
@@ -690,7 +750,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 130] = [
+const SCENES: [Scene; 135] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -863,6 +923,11 @@ const SCENES: [Scene; 130] = [
     Scene::LyricStopwatch,
     Scene::LyricTimerVolume,
     Scene::LyricTimerCountdown,
+    Scene::TodayWidest,
+    Scene::TodayMonths,
+    Scene::TaskDueWidest,
+    Scene::HeaderFull,
+    Scene::TodayTyping,
 ];
 
 /// Aurora runs only, after [`SCENES`]: the colour of a day, a custom one and a
@@ -988,6 +1053,11 @@ impl Scene {
             Scene::LyricStopwatch => "media-lyric-stopwatch".into(),
             Scene::LyricTimerVolume => "volume-over-lyric-timer".into(),
             Scene::LyricTimerCountdown => "prayer-countdown-lyric-timer".into(),
+            Scene::TodayWidest => "page-today-widest".into(),
+            Scene::TodayMonths => "page-today-months".into(),
+            Scene::TaskDueWidest => "page-tasks-due-widest".into(),
+            Scene::HeaderFull => "page-header-full".into(),
+            Scene::TodayTyping => "page-today-typing".into(),
             Scene::AuroraDaily => "aurora-daily".into(),
             Scene::AuroraCustom => "aurora-custom".into(),
             Scene::AuroraCustomPage => "page-aurora-custom".into(),
@@ -1022,8 +1092,9 @@ impl Scene {
             Scene::ScriptReading => Some(PageKind::Script),
             Scene::NotifyAsk | Scene::NotifyNoPackage | Scene::NotifyDnd => Some(PageKind::Notifications),
             Scene::IslandOpenAtEdge | Scene::LyricsOther | Scene::LyricsOtherLooking | Scene::LyricsBrowse => Some(PageKind::Media),
-            Scene::TaskDuePicker => Some(PageKind::Tasks),
-            Scene::TodayRepeat => Some(PageKind::Today),
+            Scene::TaskDuePicker | Scene::TaskDueWidest => Some(PageKind::Tasks),
+            Scene::TodayRepeat | Scene::TodayWidest | Scene::TodayMonths | Scene::TodayTyping => Some(PageKind::Today),
+            Scene::HeaderFull => Some(PageKind::Screentime),
             Scene::ClipPictures | Scene::ClipPicturesEnd | Scene::ClipEmpty => Some(PageKind::Clipboard),
             Scene::KaraokePage => Some(PageKind::Media),
             Scene::AuroraCustomPage | Scene::AuroraTealPage => Some(PageKind::Today),
@@ -1640,7 +1711,7 @@ impl SelfTest {
         st.settings.hud_bluetooth = true;
         // The defaults new installs got later are pinned to the old ones, so
         // the pictures and checks stay comparable (idle_battery is set per scene).
-        st.settings.expanded_width = 620.0;
+        st.settings.expanded_width = page_width();
         st.settings.make_way = false;
         st.accent = palette::BLUE;
         st.pinned = false;
@@ -2595,15 +2666,31 @@ impl SelfTest {
         st.ui.lyric_browse_at = now;
         // The Tasks date picker, open on this month with a choice made in each row.
         let (ly, lm) = (st.local.year, st.local.month);
-        let picking = scene == Scene::TaskDuePicker;
+        let picking = matches!(scene, Scene::TaskDuePicker | Scene::TaskDueWidest);
         st.ui.task_pick_month = picking.then_some((ly, lm));
         st.ui.task_due = picking.then(|| poni_core::datetime::days_from_civil(st.local.year, st.local.month, st.local.day) + 3);
         st.ui.task_time = picking.then_some(9 * 60 + 30);
-        st.ui.task_remind = picking.then_some(10);
-        st.ui.task_every = if picking { Every::Weeks(1) } else { Every::Once };
+        let widest = scene == Scene::TaskDueWidest;
+        st.ui.task_remind = picking.then_some(if widest { 0 } else { 10 });
+        st.ui.task_every = match scene {
+            Scene::TaskDueWidest => Every::Months(1),
+            Scene::TaskDuePicker => Every::Weeks(1),
+            _ => Every::Once,
+        };
+        let today_wide = matches!(scene, Scene::TodayWidest | Scene::TodayMonths);
+        let typing = scene == Scene::TodayTyping;
+        st.ui.cal_task = today_wide;
+        st.ui.cal_time = (today_wide || typing).then_some(20 * 60);
+        st.ui.cal_remind = (today_wide || typing).then_some(Some(0));
+        st.ui.cal_input = if typing { TYPED_TITLE.into() } else { String::new() };
+        st.ui.cal_every = match scene {
+            Scene::TodayWidest | Scene::TodayTyping => Every::Months(1),
+            Scene::TodayMonths => Every::Months(12),
+            _ => Every::Once,
+        };
         // A weekly task on Today's calendar, there only in its scene.
         let weekly = scene == Scene::TodayRepeat;
-        st.settings.cal_tasks = weekly;
+        st.settings.cal_tasks = weekly || today_wide;
         // The privacy dots, with the camera and the microphone in use.
         let camera = matches!(scene, Scene::PrivacyDot | Scene::GlowMusicDots | Scene::CardMusicDot | Scene::IdleDots | Scene::VolumeDots);
         let mic = camera || matches!(scene, Scene::GlowDot | Scene::VolumeMusicDot | Scene::IdleStatusDot | Scene::GraphDot);
@@ -2749,7 +2836,7 @@ impl SelfTest {
         // Notifications (on by default, but only in the Store copy: the self-test
         // runs the download): as the Store copy for its page, its notices and
         // the Settings scene with its chip.
-        st.notify_can = scene.page() == Some(PageKind::Notifications) || matches!(scene, Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot | Scene::SettingsTabsStore | Scene::DndSummary);
+        st.notify_can = scene.page() == Some(PageKind::Notifications) || matches!(scene, Scene::MessageNotice | Scene::MessageHidden | Scene::MessageOverMusic | Scene::IqomahMessage | Scene::CardMusicDot | Scene::SettingsTabsStore | Scene::DndSummary | Scene::HeaderFull);
         // The PC's own clock (a Diorama run holds its own after this).
         clock::hold_local(None);
         // Aurora's colour: indigo, but in its own pictures, which also show it
@@ -2784,6 +2871,14 @@ impl SelfTest {
             _ => {}
         }
         st.sync_alarm(false);
+        // Every add-on's tab, and the bell with something behind it.
+        if scene == Scene::HeaderFull {
+            for id in [poni_core::addons::CLIPBOARD.id, SCRIPT_READER.id, PRAYER_TIMES.id] {
+                st.addons.insert(id, AddonStatus::Ready);
+            }
+            st.recent.push_back(crate::state::Recent { app_id: "chat".into(), id: 0, app: "Chat".into(), title: "Mom".into(), text: "Dinner at 7 tonight?".into(), at: st.unix });
+            st.recent_unseen = 1;
+        }
         // Diorama's picture has no words of its own to add, and Prayer times
         // would move its sun.
         if self.theme == Theme::Diorama && matches!(scene, Scene::IdleItems | Scene::IdleDots) {
@@ -2809,6 +2904,7 @@ impl SelfTest {
         app.selftest_window_under(scene.window_under());
         app.selftest_hover(None);
         app.selftest_set_expanded(scene.expanded());
+        app.selftest_focus(wid("today.input"), (scene == Scene::TodayTyping).then_some(TYPED_TITLE.len()));
         if matches!(scene, Scene::LyricsOther | Scene::LyricsOtherLooking) {
             app.st.lyrics.other_note = if scene == Scene::LyricsOtherLooking { crate::pages::media::OTHER_LOOKING.into() } else { String::new() };
             // Offered for LRCLIB's lyrics only.
@@ -3540,6 +3636,15 @@ impl SelfTest {
             let at = app.selftest_hit_center(crate::ui::wid_n("tasks.pick.quick", 1));
             checks.push(check("due-picker", at.is_some(), format!("Tomorrow {}", if at.is_some() { "there" } else { "missing" })));
         }
+        if scene.expanded() {
+            checks.push(buttons_apart(app));
+            checks.push(header_buttons(app));
+        }
+        if matches!(scene, Scene::TodayWidest | Scene::TodayMonths | Scene::TodayTyping) {
+            let ids = ["today.time.minus", "today.time.plus", "today.every.minus", "today.every.plus"];
+            let missing: Vec<_> = ids.iter().filter(|id| app.selftest_hit_center(wid(id)).is_none()).collect();
+            checks.push(check("today-steppers", missing.is_empty(), format!("missing {missing:?}")));
+        }
         if scene == Scene::TodayRepeat {
             // Today and every 7th day after it in this month, as the calendar marks it.
             let d = app.st.local;
@@ -3905,6 +4010,11 @@ fn seed_clocks(st: &mut AppState, scene: Scene, now: f64) {
     }
 }
 
+/// How wide the scenes' open island is (PONI_SELFTEST_WIDTH).
+fn page_width() -> f32 {
+    std::env::var("PONI_SELFTEST_WIDTH").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|w| w.is_finite()).map_or(620.0, |w| w.clamp(EXPANDED_WIDTH_MIN, 900.0))
+}
+
 /// The Screen time page's scenes: a made-up week on a set date, today and
 /// six days before it (one with nothing). The add-on is off elsewhere.
 fn seed_screentime(st: &mut AppState, scene: Scene, theme: Theme) {
@@ -3913,7 +4023,7 @@ fn seed_screentime(st: &mut AppState, scene: Scene, theme: Theme) {
     st.screen = Default::default();
     st.screen_old = ScreenOld::NotLoaded;
     st.screen_live = None;
-    st.settings.expanded_width = if scene == Scene::ScreenNarrow { 480.0 } else { 620.0 };
+    st.settings.expanded_width = if scene == Scene::ScreenNarrow { EXPANDED_WIDTH_MIN } else { page_width() };
     if !on {
         crate::pages::screentime::reset(st);
         return;
