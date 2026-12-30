@@ -91,7 +91,7 @@ Settings and data live in `%APPDATA%\Hihu\`, the cache and the log in `%LOCALAPP
 
 ## Notifications
 
-**Installed with Hihu-Setup.exe?** Start menu → "Hihu Island - set up Notifications" does all of this for you, with Developer Mode as the only step of your own.
+**Installed with Hihu-Setup.exe?** Add-ons → Notifications → **Set up** does all of this for you, with Developer Mode as the only step of your own.
 
 Windows lets only an app with a package identity read other apps' notifications. A copy you build has none, so `tools\identity.ps1` registers a small identity package for it (`installer\identity`): the exe stays where it is, its data stays in `%APPDATA%\Hihu`, and nothing is installed or copied. It needs Developer Mode (Settings → System → For developers), not a certificate or admin rights.
 

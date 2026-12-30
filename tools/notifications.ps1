@@ -1,6 +1,6 @@
 # Set Notifications up in an installed Hihu Island: registers its identity
 # package (tools\identity.ps1) for the folder it was installed in. Started from
-# the installer's last page or the Start menu.
+# the installer's last page or the app's Set up button.
 $ErrorActionPreference = 'Stop'
 # <app>\setup\tools\notifications.ps1
 $app = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

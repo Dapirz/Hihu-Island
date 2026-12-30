@@ -189,7 +189,7 @@ fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Opt
     } else if unset && st.notify_setup {
         "Not set up yet.".to_string()
     } else if unset {
-        "Set it up from the Start menu first.".to_string()
+        "Not set up; see the README.".to_string()
     } else if !a.downloads() {
         a.blurb.to_string()
     } else {

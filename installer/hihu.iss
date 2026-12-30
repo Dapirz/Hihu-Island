@@ -79,7 +79,11 @@ Source: "..\target\identity\resources.pri"; DestDir: "{app}\setup\target\identit
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\hihu.exe"
-Name: "{autoprograms}\{#AppName} - set up Notifications"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup\tools\notifications.ps1"""; IconFilename: "{app}\hihu.exe"
+
+[InstallDelete]
+; Copies before 1.1.1's final installer had this shortcut; the app's Set up
+; button does it now.
+Type: files; Name: "{autoprograms}\{#AppName} - set up Notifications.lnk"
 
 [Registry]
 ; The value the app's own Start with Windows switch writes (autostart.rs).
@@ -87,7 +91,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\hihu.exe"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup\tools\notifications.ps1"""; Description: "Set up Notifications (needs Windows' Developer Mode; can be done later from the Start menu)"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup\tools\notifications.ps1"""; Description: "Set up Notifications (needs Windows' Developer Mode; can be done later in Add-ons)"; Flags: nowait postinstall skipifsilent unchecked
 
 [UninstallDelete]
 ; Made by tools\identity.ps1, not by this installer.

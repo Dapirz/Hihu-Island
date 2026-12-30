@@ -40,8 +40,8 @@ pub fn notify_setup_script() -> Option<std::path::PathBuf> {
     script.is_file().then_some(script)
 }
 
-/// Run it as the installer's Start menu shortcut does (hihu.iss, [Icons]):
-/// Windows PowerShell in a window of its own. Only ever on the person's click.
+/// Run it as the installer's last page does (hihu.iss, [Run]): Windows
+/// PowerShell in a window of its own. Only ever on the person's click.
 pub fn run_notify_setup() {
     let Some(script) = notify_setup_script() else { return };
     run("notifications setup", move || {
