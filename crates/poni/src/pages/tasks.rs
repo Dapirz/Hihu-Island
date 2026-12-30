@@ -46,7 +46,7 @@ const APPEAR_S: f64 = 0.24;
 /// After a toggle the rows keep their places while the pointer stays over the list, at most this long.
 const FREEZE_S: f64 = 2.0;
 /// How long "Undo" is offered after a delete or "Clear done".
-const UNDO_SECS: f64 = 8.0;
+pub(crate) const UNDO_SECS: f64 = 8.0;
 /// When the page hasn't been drawn for this long, jump to the current state.
 const STALE_S: f64 = 1.0;
 
@@ -502,12 +502,17 @@ pub(crate) fn fade(ui: &mut Ui, r: Rect, top: bool) {
 }
 
 /// A Small Utility capsule with an accent "Undo" label, right-aligned in
-/// `row`. Returns its left edge.
-fn undo_pill(ui: &mut Ui, st: &mut AppState, anim: &mut ListAnim, id: WidgetId, row: Rect) -> f32 {
-    let accent = st.accent;
+/// `row`: where it is, and whether it was clicked (Today's delete has one too).
+pub(crate) fn undo_button(ui: &mut Ui, accent: Color, id: WidgetId, row: Rect) -> (Rect, bool) {
     let w = ui.pill_width("Undo", true, true);
     let r = Rect::new(row.right() - w, row.y, w, row.h);
     let clicked = ui.pill(id, r, "Undo", Some(Icon::Undo), PillStyle::UtilityAccent(accent)).clicked;
+    (r, clicked)
+}
+
+/// The list's "Undo" ([`undo_button`]). Returns its left edge.
+fn undo_pill(ui: &mut Ui, st: &mut AppState, anim: &mut ListAnim, id: WidgetId, row: Rect) -> f32 {
+    let (r, clicked) = undo_button(ui, st.accent, id, row);
     if clicked {
         restore(st, anim);
     }

@@ -600,7 +600,7 @@ fn draw_phases(ui: &mut Ui, st: &mut AppState, x0: f32, y: f32) {
     let cfg = &st.settings.pomodoro;
     let phases = [Phase::Focus, Phase::ShortBreak, Phase::LongBreak];
     let items = [
-        ("Focus", Some(cfg.focus_min.to_string())),
+        ("Work", Some(cfg.focus_min.to_string())),
         ("Short", Some(cfg.short_break_min.to_string())),
         ("Long", Some(cfg.long_break_min.to_string())),
     ];

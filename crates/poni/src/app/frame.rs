@@ -86,6 +86,13 @@ impl App {
                 w.view.dirty = true;
             }
         }
+        // So does an add-on switch whose history it would delete.
+        if self.st.ui.addon_armed.is_some_and(|(_, at)| now >= at + crate::state::ARM_S) {
+            self.st.ui.addon_armed = None;
+            if let Some(w) = self.settings_win.as_mut() {
+                w.view.dirty = true;
+            }
+        }
         if let Some(ended) = self.st.pomodoro.tick(now) {
             pages::focus::on_phase_ended(&mut self.st, ended);
         }
@@ -651,6 +658,9 @@ impl App {
             consider(n.until);
         }
         consider(self.st.ui.import_armed_until);
+        if let Some((_, at)) = self.st.ui.addon_armed {
+            consider(at + crate::state::ARM_S);
+        }
         // While hidden for a full-screen app only the phase end matters.
         let visible = !self.fullscreen_hidden;
         if let Some(b) = self.st.pomodoro.next_second_boundary(now).filter(|_| visible) {

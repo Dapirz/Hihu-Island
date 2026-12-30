@@ -105,6 +105,8 @@ pub enum Command {
     OpenPlayer { app_id: String, title: String },
     /// Settings > Tabs: the Opens on menu.
     PickStartPage,
+    /// Run the installer's Notifications setup script (the "Set up" button).
+    NotifySetup,
     /// Settings > About > Backup: write one, or put the newest one back.
     BackupExport,
     BackupImport,

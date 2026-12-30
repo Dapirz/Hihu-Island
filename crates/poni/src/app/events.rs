@@ -666,6 +666,9 @@ impl App {
                     }
                 }
                 Command::Notify(c) => self.notify_cmd(c),
+                // Never from a self-test: it asks the person things.
+                Command::NotifySetup if !self.testing => crate::shell::run_notify_setup(),
+                Command::NotifySetup => {}
                 Command::PickLockApps => deferred.push(Deferred::Pick(Pick::LockApps)),
                 Command::PickLockKey => deferred.push(Deferred::Pick(Pick::LockKey)),
                 Command::PickStartPage => deferred.push(Deferred::Pick(Pick::StartPage)),

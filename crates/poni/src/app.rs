@@ -262,12 +262,20 @@ fn run(selftest_dir: Option<String>) -> Result<i32> {
             pinfo!("settings: wrote back migrated / out-of-range values (v{})", settings.settings_version);
         }
     }
-    let (store, d_out): (Store, _) = load_json(&paths::store_path());
+    let (mut store, d_out): (Store, _) = load_json(&paths::store_path());
     if let Some(m) = d_out.message() {
         pwarn!("data: {m}");
     }
     if matches!(d_out, LoadOutcome::Recovered(_)) {
         if let Err(e) = poni_core::store::write_json_atomic(&paths::store_path(), &store) {
+            pwarn!("saving data failed: {e}");
+        }
+    }
+
+    // A new install: the closed island says how to open it until it has been.
+    if s_out == LoadOutcome::Missing && selftest_dir.is_none() && d_out.writable() {
+        store.open_hint = true;
+        if let Err(e) = save_json_atomic(&paths::store_path(), &store) {
             pwarn!("saving data failed: {e}");
         }
     }
@@ -725,6 +733,7 @@ impl App {
         st.accent = theme_accent(st.settings.theme);
         // Notifications only where Windows lets this copy read them (the Store copy).
         st.notify_can = crate::autostart::packaged();
+        st.notify_setup = !st.notify_can && crate::shell::notify_setup_script().is_some();
         let mode = Mode::Idle;
         let mut island = Island::new(activities::geom(&mode, &st));
         island.set_floating(pill::on(st.settings.theme).then_some(pill::TOP_GAP));

@@ -258,7 +258,7 @@ impl App {
                         // Held still on it, it doesn't open by itself either.
                         self.cancel_hover();
                     }
-                } else if self.text_focus && self.input.pressed_id != self.input.focused {
+                } else if self.text_focus && self.input.pressed_id != self.input.focused && !pages::today::keeps_focus(self.input.focused, self.input.pressed_id) {
                     self.blur_text();
                 }
                 self.request_frame();

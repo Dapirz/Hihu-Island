@@ -279,6 +279,21 @@ impl App {
         }
     }
 
+    /// Self-test: a text field has the window's keyboard, or not.
+    pub fn selftest_text_focus(&mut self, on: bool) {
+        self.text_focus = on;
+    }
+
+    /// Self-test: how wide `text` is in the body's semibold.
+    pub fn selftest_text_w(&mut self, text: &str) -> f32 {
+        let style = crate::gfx::TextStyle::body().weight(crate::gfx::Weight::Semibold);
+        let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+        match self.gfx.new_layout(text, &style, f32::MAX, 100.0) {
+            Ok(l) if unsafe { l.GetMetrics(&mut m) }.is_ok() => m.width,
+            _ => f32::MAX,
+        }
+    }
+
     /// Self-test: the click areas of the last frame.
     pub fn selftest_hits(&self) -> &[crate::ui::Hit] {
         &self.hits

@@ -6,8 +6,8 @@ use super::*;
 impl App {
     // ------------------------------------------------------------ the Settings window
 
-    /// Advanced settings (the Settings page's last row, the menu's
-    /// Advanced settings…): the island closes and the window opens, so the
+    /// The Settings window (the Settings page's All settings row, the
+    /// menu's Settings…): the island closes and the window opens, so the
     /// open island never sits over it.
     pub(super) fn show_settings(&mut self, deferred: &mut Vec<Deferred>) {
         self.collapse();
@@ -56,6 +56,7 @@ impl App {
         if self.settings_win.take().is_some() {
             self.st.ui.settings_search.clear();
             self.st.ui.import_armed_until = 0.0;
+            self.st.ui.addon_armed = None;
             pinfo!("settings window: closed");
         }
     }
@@ -85,8 +86,9 @@ impl App {
             }
         }
         // A switch sliding, a highlight gliding: the next frames come from the
-        // clock. And one sets the wake that takes Import's question back.
-        if self.settings_moving() || self.st.ui.import_armed_until > 0.0 {
+        // clock. And one sets the wake that takes Import's question, or an
+        // add-on switch's, back.
+        if self.settings_moving() || self.st.ui.import_armed_until > 0.0 || self.st.ui.addon_armed.is_some() {
             self.request_frame();
         }
     }

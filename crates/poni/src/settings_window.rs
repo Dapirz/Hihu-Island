@@ -1,8 +1,8 @@
 //! The Settings window's content: every setting Hihu Island has, in a
 //! sidebar of sections (General, Appearance, Island, Music and lyrics,
 //! Pop-ups, Tabs, Add-ons, Focus, Prayer, About), called
-//! Advanced settings. The last row of the island's Settings page (behind
-//! the gear) and the menu's Advanced settings… open it, in a window of its
+//! Settings. The last row of the island's Settings page (behind the gear,
+//! All settings) and the menu's Settings… open it, in a window of its
 //! own: on Windows a borderless one (`settings_host.rs`), on the Mac a real
 //! window with the system's title bar (`mac/settings_host.rs`). Both draw
 //! this [`View`].
@@ -601,10 +601,10 @@ fn at_rest(st: &AppState) -> Vec<Item> {
     // Diorama's picture has its own time; only its battery is a choice.
     let diorama = s.theme == Theme::Diorama;
     if shown == IdleStyle::Clock && !diorama {
-        rows.push(switch(Key::IdleTime, "Time", Some("The time on the idle island"), s.idle_time));
-        rows.push(switch(Key::IdleDate, "Date", Some("Today's date on the idle island, like Mon 28 Dec"), s.idle_date));
+        rows.push(switch(Key::IdleTime, "Time", None, s.idle_time));
+        rows.push(switch(Key::IdleDate, "Date", Some("Like Mon 28 Dec"), s.idle_date));
         if st.prayer_on() {
-            rows.push(switch(Key::IdlePrayer, "Next prayer", Some("The next prayer and its time on the idle island"), s.idle_prayer));
+            rows.push(switch(Key::IdlePrayer, "Next prayer", None, s.idle_prayer));
         }
     }
     if st.power.has_battery && matches!(shown, IdleStyle::Clock | IdleStyle::Status) {
@@ -645,11 +645,23 @@ fn aurora_rows(s: &Settings) -> Vec<Item> {
 fn search_words(key: Key) -> &'static str {
     match key {
         Key::PageMotion => "animation motion",
+        // Rows without a line of their own keep the words it had.
+        Key::IdleTime => "time on the idle island",
+        Key::IdlePrayer => "next prayer and its time on the idle island",
+        Key::IdleDate => "today's date on the idle island",
+        Key::LyricsBold => "line on the closed island",
+        Key::HudBrightness => "screen's brightness changes",
+        Key::HudCamera => "when an app turns the camera on or off",
+        Key::ClosedSize => "the closed island and what's on it",
+        Key::Display => "screen the island hangs on monitor",
         Key::AuroraColour => "aurora's colour hue indigo teal magenta maroon ocean custom",
         Key::AuroraDaily | Key::AuroraHue | Key::AuroraVivid | Key::AuroraDepth => "aurora's colour hue",
         _ => "",
     }
 }
+
+/// The Alarm group's title while Sounds is off: its rows are dimmed.
+const ALARM_SILENT: &str = "Alarm \u{b7} Sounds is off, so these stay silent";
 
 /// What `section` shows for `st`.
 pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
@@ -671,25 +683,16 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 item(Key::ReminderSound, "Reminders", Some("Events and tasks on the calendar"), Ctl::Choice(names(&ALARM_SOUNDS), chosen(&ALARM_SOUNDS, s.reminder_sound))),
                 item(Key::AlarmTone, "Alarm tone", Some(&tone), Ctl::Stepper(format!("Alarm {}", s.alarm_tone))),
             ];
-            vec![Block::Version, Block::Group(None, rows), Block::Group(Some("Alarm"), alarm)]
+            let title = if s.sounds { "Alarm" } else { ALARM_SILENT };
+            vec![Block::Version, Block::Group(None, rows), Block::Group(Some(title), alarm)]
         }
-        Section::Appearance => vec![Block::Themes],
-        Section::Island => {
-            let mut shows = vec![item(Key::Display, "Display", Some("The screen the island hangs on"), Ctl::Choice(names(&DISPLAYS), chosen(&DISPLAYS, s.monitor)))];
-            shows.push(item(Key::Position, "Position", Some("Across the top edge; 50 % is the middle"), Ctl::Stepper(position_text(s.island_x))));
-            shows.push(switch(Key::LockPosition, "Lock position", Some("Dragging the island doesn't move it"), s.lock_position));
-            shows.push(switch(Key::LockShortcut, &format!("Lock with {}", s.lock_key.label()), Some("Locked, it doesn't open and clicks go through it; again to unlock"), s.lock_shortcut));
-            if s.lock_shortcut {
-                shows.push(item(Key::LockKey, "Lock shortcut", Some("Other apps don't get this combination while it's on"), Ctl::Menu(s.lock_key.label().to_string())));
+        Section::Appearance => {
+            let mut out = vec![Block::Themes];
+            // The picked theme's own settings, under the cards.
+            if s.theme == Theme::Smoke {
+                let row = item(Key::SmokeOpacity, "Transparency", Some("How dark Smoke's black is when closed"), Ctl::Choice(names(&SMOKE_OPACITY), chosen(&SMOKE_OPACITY, s.smoke_opacity_pct)));
+                out.push(Block::Group(Some("Smoke"), vec![row]));
             }
-            shows.push(switch(Key::AutoLockFullscreen, "Lock in full-screen apps", Some("Locks by itself while a game or a video fills the screen"), s.auto_lock_fullscreen));
-            shows.push(item(Key::AutoLockApps, "Lock in these apps", Some("While one is in front, even in a window; open the game first to pick it"), Ctl::Menu(lock_apps_label(s))));
-            shows.push(item(Key::Fullscreen, "In full-screen apps", Some("Games and videos that fill the screen"), Ctl::Choice(names(&FULLSCREEN), chosen(&FULLSCREEN, s.hide_in_fullscreen))));
-            // Smoke's transparency, by its size (Appearance has no room left).
-            let smoke = (s.theme == Theme::Smoke)
-                .then(|| item(Key::SmokeOpacity, "Transparency", Some("How dark Smoke's black is when closed"), Ctl::Choice(names(&SMOKE_OPACITY), chosen(&SMOKE_OPACITY, s.smoke_opacity_pct))));
-            let mut out = vec![Block::Group(Some("Island at rest"), at_rest(st))];
-            // Aurora's colour, only for Aurora.
             if s.theme == Theme::Aurora {
                 let rows = aurora_rows(s);
                 let sliders = rows.iter().any(|r| r.key == Key::AuroraHue);
@@ -698,25 +701,41 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     out.push(Block::Caption("Only shades that keep the words readable."));
                 }
             }
-            out.extend([
-                Block::Group(
-                    Some("Opening and closing"),
-                    [item(Key::OpenOn, "Opens on", Some("The pointer resting on it, or a click"), Ctl::Choice(names(&OPEN_ON), chosen(&OPEN_ON, s.open_on_click)))]
-                        .into_iter()
-                        .chain((!s.open_on_click).then(|| item(Key::HoverDelay, "Opens after", Some("How long the pointer rests on the island first"), Ctl::Choice(names(&HOVER), nearest(&HOVER, s.hover_delay_ms)))))
-                        .chain([
-                        switch(Key::MakeWay, "Make way for the pointer", Some("Steps aside when the pointer comes; push to the top to open"), s.make_way),
-                        switch(Key::PageMotion, "Smooth pages", Some("Highlights, bars and lists glide as they change. Rests on battery saver."), s.page_motion),
-                        item(Key::CloseDelay, "Closes", Some("Once the pointer leaves the open island"), Ctl::Choice(names(&CLOSE), nearest(&CLOSE, s.collapse_delay_ms))),
-                        item(Key::ClosedSize, "Size when closed", Some("The closed island and what's on it"), Ctl::Choice(names(&CLOSED_SIZE), chosen(&CLOSED_SIZE, s.island_scale_pct))),
-                    ])
-                    .chain(smoke)
-                    .chain([item(Key::Width, "Width when open", Some("Wider gives the pages more room"), Ctl::Stepper(format!("{:.0}", s.expanded_width)))])
-                    .collect(),
-                ),
-                Block::Group(Some("Where it shows"), shows),
-            ]);
             out
+        }
+        Section::Island => {
+            let mut opening = vec![item(Key::OpenOn, "Opens on", Some("The pointer resting on it, or a click"), Ctl::Choice(names(&OPEN_ON), chosen(&OPEN_ON, s.open_on_click)))];
+            if !s.open_on_click {
+                opening.push(item(Key::HoverDelay, "Opens after", Some("How long the pointer rests on the island first"), Ctl::Choice(names(&HOVER), nearest(&HOVER, s.hover_delay_ms))));
+            }
+            opening.extend([
+                switch(Key::MakeWay, "Make way for the pointer", Some("Steps aside when the pointer comes; push to the top to open"), s.make_way),
+                item(Key::CloseDelay, "Closes", Some("Once the pointer leaves the open island"), Ctl::Choice(names(&CLOSE), nearest(&CLOSE, s.collapse_delay_ms))),
+                switch(Key::PageMotion, "Smooth pages", Some("Highlights, bars and lists glide as they change. Rests on battery saver."), s.page_motion),
+            ]);
+            let size = vec![
+                item(Key::ClosedSize, "Size when closed", None, Ctl::Choice(names(&CLOSED_SIZE), chosen(&CLOSED_SIZE, s.island_scale_pct))),
+                item(Key::Width, "Width when open", Some("Wider gives the pages more room"), Ctl::Stepper(format!("{:.0}", s.expanded_width))),
+            ];
+            let shows = vec![
+                item(Key::Display, "Display", None, Ctl::Choice(names(&DISPLAYS), chosen(&DISPLAYS, s.monitor))),
+                item(Key::Position, "Position", Some("Across the top edge; 50 % is the middle"), Ctl::Stepper(position_text(s.island_x))),
+                switch(Key::LockPosition, "Lock position", Some("Dragging the island doesn't move it"), s.lock_position),
+                item(Key::Fullscreen, "In full-screen apps", Some("Games and videos that fill the screen"), Ctl::Choice(names(&FULLSCREEN), chosen(&FULLSCREEN, s.hide_in_fullscreen))),
+            ];
+            let mut lock = vec![switch(Key::LockShortcut, &format!("Lock with {}", s.lock_key.label()), Some("Locked, it doesn't open and clicks go through it; again to unlock"), s.lock_shortcut)];
+            if s.lock_shortcut {
+                lock.push(item(Key::LockKey, "Lock shortcut", Some("Other apps don't get this combination while it's on"), Ctl::Menu(s.lock_key.label().to_string())));
+            }
+            lock.push(switch(Key::AutoLockFullscreen, "Lock in full-screen apps", Some("Locks by itself while a game or a video fills the screen"), s.auto_lock_fullscreen));
+            lock.push(item(Key::AutoLockApps, "Lock in these apps", Some("While one is in front, even in a window; open the game first to pick it"), Ctl::Menu(lock_apps_label(s))));
+            vec![
+                Block::Group(Some("Island at rest"), at_rest(st)),
+                Block::Group(Some("Opening and closing"), opening),
+                Block::Group(Some("Size"), size),
+                Block::Group(Some("Where it shows"), shows),
+                Block::Group(Some("Lock"), lock),
+            ]
         }
         Section::Music => vec![
             Block::Group(
@@ -728,7 +747,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     switch(Key::Pronunciation, "Lyrics pronunciation", Some("Romaji, pinyin and Korean under the lines"), s.lyrics_pronunciation),
                     item(Key::LyricsOffset, "Timing", Some("Shift every line earlier or later"), Ctl::Stepper(offset_text(s.lyrics_offset_ms))),
                     item(Key::LyricsSize, "Size", Some("The line on the closed island"), Ctl::Choice(names(&LYRICS_SIZE), chosen(&LYRICS_SIZE, s.lyrics_size))),
-                    switch(Key::LyricsBold, "Bold", Some("The line on the closed island in bold"), s.lyrics_bold),
+                    switch(Key::LyricsBold, "Bold", None, s.lyrics_bold),
                 ],
             ),
             Block::Group(
@@ -758,8 +777,8 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 switch(Key::HudOutput, "Audio output", Some("The speakers or headphones Windows switches to"), s.hud_output),
                 switch(Key::HudLocks, "Caps Lock, Num Lock and Scroll Lock", Some("On or Off for a moment when you press one"), s.hud_locks),
                 switch(Key::HudLanguage, "Keyboard language", Some("The new language when you switch (Windows + Space)"), s.hud_language),
-                switch(Key::HudBrightness, "Brightness", Some("When the screen's brightness changes"), s.hud_brightness),
-                switch(Key::HudCamera, "Camera on and off", Some("When an app turns the camera on, and when it goes off"), s.hud_camera),
+                switch(Key::HudBrightness, "Brightness", None, s.hud_brightness),
+                switch(Key::HudCamera, "Camera on and off", None, s.hud_camera),
                 switch(Key::HudMic, "Microphone on and off", Some("When the microphone is muted or back on (a mic key, an app)"), s.hud_mic),
             ]
             .into_iter()
@@ -827,8 +846,11 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
         ],
         Section::Notifications => {
             let n = &s.notifications;
-            let (line, buttons) = crate::pages::notifications::access_look(st.notify_access);
-            let label = buttons.first().map_or("Windows settings", |b| b.0);
+            let (mut line, buttons) = crate::pages::notifications::access_look(st.notify_access);
+            let mut label = buttons.first().map_or("Windows settings", |b| b.0);
+            if st.notify_setup && st.notify_access == crate::state::NotifyAccess::NoPackage {
+                (line, label) = ("Not set up yet.", "Set up");
+            }
             let mut shows = vec![
                 switch(Key::NotifyWho, "Who it's from", Some("Off: the app's name, and Show for the rest"), n.who),
                 switch(Key::NotifyText, "Message text", Some("Off: it waits for Show"), n.text),
@@ -1175,6 +1197,10 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             _ => return,
         },
         Key::NotifyAccess => {
+            if st.notify_setup && st.notify_access == crate::state::NotifyAccess::NoPackage {
+                st.cmd(Command::NotifySetup);
+                return;
+            }
             let (_, buttons) = crate::pages::notifications::access_look(st.notify_access);
             let c = buttons.first().map_or(crate::commands::NotifyCmd::OpenWindowsSettings, |b| b.1);
             if c == crate::commands::NotifyCmd::Ask {
@@ -1240,6 +1266,11 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::Tab(p) if page_addon(p).is_some() => {
             let a = page_addon(p).unwrap();
             let on = s.addon_on(a.id);
+            if !st.addon_click(a.id, on) {
+                // Its first click: the row asks for one more.
+                return;
+            }
+            let s = &mut st.settings;
             if !on && !a.pinned() {
                 // This build can't get its files: it stays off, and Add-ons says why.
                 st.addons.insert(a.id, poni_core::addons::Status::Unpinned);
@@ -1596,8 +1627,7 @@ fn draw(ui: &mut Ui, st: &mut AppState, section: Section, frame: Frame, light: b
         ui.c.text(&st.ui.settings_search, text_r, &body.color(palette::TEXT));
         text_r.x + ui.c.measure(&st.ui.settings_search, &body, text_r.w).0.min(text_r.w) + 1.0
     } else {
-        let hint = if keys { "Type to search" } else { "Click here to search" };
-        ui.c.text(hint, text_r, &body.color(palette::TEXT_FAINT));
+        ui.c.text("Type to search", text_r, &body.color(palette::TEXT_FAINT));
         text_r.x
     };
     if keys {
@@ -1769,7 +1799,7 @@ fn draw_close(ui: &mut Ui, card: Rect, m: &mut Motion) -> bool {
 fn draw_sidebar(ui: &mut Ui, st: &mut AppState, side: Rect, section: Section, m: &mut Motion) -> Option<Section> {
     let icon_c = Point::new(side.x + 20.0 + 12.0, side.y + 32.0);
     crate::logo::app_icon(ui.c, icon_c, 24.0);
-    ui.c.text("Advanced settings", Rect::new(icon_c.x + 20.0, side.y + 20.0, side.w - 60.0, 24.0), &TextStyle::headline());
+    ui.c.text("Settings", Rect::new(icon_c.x + 20.0, side.y + 20.0, side.w - 60.0, 24.0), &TextStyle::headline());
     let list = sections(st);
     let about_at = side.bottom() - 12.0 - NAV_H;
     // A heading over each group: the island's own, then the features.
@@ -1897,6 +1927,11 @@ fn draw_block(ui: &mut Ui, st: &mut AppState, b: &Block, bi: usize, at: Rect, vi
             fill_group(ui, card, sf.group);
             let accent = st.accent;
             let px = 1.0 / ui.c.scale().max(0.5);
+            // A silent Alarm group is dimmed (it still takes clicks).
+            let base = ui.c.alpha();
+            if *title == Some(ALARM_SILENT) {
+                ui.c.set_alpha(base * 0.45);
+            }
             for (i, it) in items.iter().enumerate() {
                 let rh = row_h(it);
                 let row = Rect::new(card.x, y, card.w, rh);
@@ -1908,6 +1943,7 @@ fn draw_block(ui: &mut Ui, st: &mut AppState, b: &Block, bi: usize, at: Rect, vi
                 }
                 y += rh;
             }
+            ui.c.set_alpha(base);
         }
         Block::Version => draw_version(ui, st, r, view, sf),
         Block::Themes => draw_themes(ui, st, r, view, sf, m),
@@ -2433,7 +2469,9 @@ fn tab_row(ui: &mut Ui, st: &AppState, p: PageKind, (i, n): (usize, usize), row:
     let tx = inner.x + 56.0;
     let tw = (up.x - 12.0 - tx).max(0.0);
     ui.c.text(p.title(), Rect::new(tx, cy - 19.0, tw, 19.0), &TextStyle::body().color(ink));
-    ui.c.text(tab_line(p), Rect::new(tx, cy + 1.0, tw, 17.0), &TextStyle::footnote().color(palette::TEXT_DIM));
+    let armed = page_addon(p).is_some_and(|a| st.addon_armed(a.id));
+    let (line, ink) = if armed { (crate::state::ARMED_LINE, palette::ORANGE) } else { (tab_line(p), palette::TEXT_DIM) };
+    ui.c.text(line, Rect::new(tx, cy + 1.0, tw, 17.0), &TextStyle::footnote().color(ink));
     act
 }
 
@@ -2929,15 +2967,42 @@ mod tests {
     }
 
     #[test]
-    fn appearance_fits_without_scrolling() {
+    fn appearance_has_the_picked_themes_settings_under_the_cards() {
         let mut st = state();
         for (theme, _, _) in THEMES {
             st.settings.theme = theme;
             let blocks = blocks(Section::Appearance, &st);
-            assert_eq!(blocks, vec![Block::Themes], "{theme:?}");
-            // What the card shows under its title.
+            assert_eq!(blocks[0], Block::Themes, "{theme:?}");
+            // The cards alone fit what the card shows under its title; a
+            // theme's own group is reached by scrolling.
             assert!(block_h(&st, &blocks[0]) <= CARD_H - CONTENT_Y - 1.0, "{theme:?}");
+            let own = matches!(theme, Theme::Smoke | Theme::Aurora);
+            assert_eq!(blocks.len() > 1, own, "{theme:?}");
         }
+        st.settings.theme = Theme::Smoke;
+        assert!(search(&st, "transparency").iter().any(|b| matches!(b, Block::Group(Some("Appearance"), _))));
+    }
+
+    #[test]
+    fn the_island_page_is_grouped() {
+        let st = state();
+        let titles: Vec<_> = blocks(Section::Island, &st).into_iter().filter_map(|b| match b { Block::Group(t, _) => t, _ => None }).collect();
+        assert_eq!(titles, ["Island at rest", "Opening and closing", "Size", "Where it shows", "Lock"]);
+        for query in ["lock", "width", "display", "size when closed", "monitor"] {
+            assert!(search(&st, query).iter().any(|b| matches!(b, Block::Group(Some("Island"), i) if !i.is_empty())), "{query}");
+        }
+    }
+
+    #[test]
+    fn the_alarm_group_says_when_sounds_are_off() {
+        let mut st = state();
+        let title = |st: &AppState| match &blocks(Section::General, st)[2] {
+            Block::Group(t, _) => *t,
+            b => panic!("{b:?}"),
+        };
+        assert_eq!(title(&st), Some("Alarm"));
+        st.settings.sounds = false;
+        assert_eq!(title(&st), Some(ALARM_SILENT));
     }
 
     #[test]
@@ -2971,7 +3036,7 @@ mod tests {
     fn auroras_colour_has_its_group_only_for_aurora() {
         let mut st = state();
         let keys = |st: &AppState| {
-            blocks(Section::Island, st)
+            blocks(Section::Appearance, st)
                 .into_iter()
                 .find_map(|b| match b {
                     Block::Group(Some(AURORA_GROUP), items) => Some(items.iter().map(|i| i.key).collect::<Vec<_>>()),
@@ -2979,11 +3044,11 @@ mod tests {
                 })
                 .unwrap_or_default()
         };
-        let captions = |st: &AppState| blocks(Section::Island, st).iter().filter(|b| matches!(b, Block::Caption(_))).count();
+        let captions = |st: &AppState| blocks(Section::Appearance, st).iter().filter(|b| matches!(b, Block::Caption(_))).count();
         assert!(keys(&st).is_empty());
         st.settings.theme = Theme::Aurora;
-        // Right after Island at rest.
-        assert!(matches!(&blocks(Section::Island, &st)[1], Block::Group(Some(AURORA_GROUP), _)));
+        // Right under the theme cards.
+        assert!(matches!(&blocks(Section::Appearance, &st)[1], Block::Group(Some(AURORA_GROUP), _)));
         assert_eq!(keys(&st), [Key::AuroraDaily, Key::AuroraColour]);
         assert_eq!(captions(&st), 0);
         apply(&mut st, Key::AuroraColour, Act::Pick(5));
@@ -2999,7 +3064,7 @@ mod tests {
         assert_eq!(keys(&st).len(), 5);
         for query in ["aurora", "colour", "hue", "teal", "custom"] {
             let found = search(&st, query);
-            let rows = found.iter().any(|b| matches!(b, Block::Group(Some("Island"), items) if items.iter().any(|i| i.key == Key::AuroraColour)));
+            let rows = found.iter().any(|b| matches!(b, Block::Group(Some("Appearance"), items) if items.iter().any(|i| i.key == Key::AuroraColour)));
             assert!(rows, "{query}: {found:?}");
         }
         // Sliders: wheel by five, drag to a value, both written once they rest.

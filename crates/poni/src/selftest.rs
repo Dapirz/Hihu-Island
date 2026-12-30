@@ -62,7 +62,7 @@ use crate::paths;
 use crate::png;
 use crate::state::{
     AppState, CityFile, Hud, HudKind, InlineAction, Locate, LyricsState, LyricsStatus, MediaSession, Notice, NoticeAction,
-    PowerState, PrayerState, VolumeState, ScreenOld, ScreenView};
+    PowerState, PrayerState, VolumeState, ScreenOld, ScreenView, CalGone};
 use crate::ui::{wid, WidgetId};
 use poni_core::addons::{Status as AddonStatus, JAPANESE_READINGS, PRAYER_TIMES, SCRIPT_READER};
 use poni_core::notifications::NotificationSettings;
@@ -638,6 +638,18 @@ enum Scene {
     TodayMonths,
     TaskDueWidest,
     HeaderFull,
+    /// A new install's closed island: how to open it, with Make way on...
+    IdleHint,
+    /// ...and with it off.
+    IdleHintPoint,
+    /// Add-ons: Screen time's switch clicked once, asking for one more.
+    AddonsArmed,
+    /// Add-ons: Notifications not set up, with the installer's script there.
+    AddonsSetup,
+    /// Today after a delete: "Undo".
+    TodayUndo,
+    /// Today with the add line focused and nothing typed yet.
+    TodayFocused,
     /// The usual row: an event at a time, on time, monthly, no tasks on the
     /// calendar, with a title longer than its field being typed.
     TodayTyping,
@@ -647,6 +659,73 @@ const TYPED_TITLE: &str = "Dinner with the design team at the harbour";
 
 /// The weekly task the Today scene puts on the calendar.
 const WEEKLY_TASK: &str = "Gym";
+/// The events of Today's delete scene.
+const UNDO_EVENTS: [&str; 2] = ["Standup", "Design review"];
+
+/// Today's delete, then "Undo": the same event back in its place.
+fn today_undo_checks(app: &mut App) -> Vec<Check> {
+    app.st.ui.cal_undo = None;
+    app.selftest_frame();
+    let before = app.st.store.agenda.events.clone();
+    let Some(id) = before.iter().find(|e| e.title == UNDO_EVENTS[0]).map(|e| e.id) else {
+        return vec![check("today-undo", false, "no event to delete")];
+    };
+    let press = |app: &mut App, w: WidgetId| {
+        let at = app.selftest_hit_center(w);
+        if let Some(p) = at {
+            app.selftest_click(p);
+            app.selftest_frame();
+            app.selftest_frame();
+        }
+        at.is_some()
+    };
+    let removed = press(app, crate::ui::wid_n("today.event.remove", id)) && app.st.store.agenda.events.iter().all(|e| e.id != id);
+    let undone = press(app, wid("today.undo"));
+    let same = app.st.store.agenda.events == before;
+    vec![check("today-undo", removed && undone && same, format!("removed: {removed}, undo pressed: {undone}, back as it was: {same}"))]
+}
+
+/// Screen time's switch on the Add-ons page: a first click (and a quick
+/// second) keep it on, one after a moment switches it off.
+fn armed_switch_checks(app: &mut App) -> Vec<Check> {
+    let id = poni_core::addons::SCREEN_TIME.id;
+    let row = crate::pages::addons::OFFERED.iter().position(|a| a.id == id).map(|i| crate::ui::wid_n("addons.row", i as u64));
+    app.st.ui.addon_armed = None;
+    app.selftest_frame();
+    let Some(at) = row.and_then(|w| app.selftest_hit_center(w)) else {
+        return vec![check("armed-switch", false, "no Screen time row")];
+    };
+    let click = |app: &mut App| {
+        app.selftest_click(at);
+        app.selftest_frame();
+        app.selftest_frame();
+        app.st.settings.addon_on(id)
+    };
+    let first = click(app) && app.st.addon_armed(id);
+    let quick = click(app) && app.st.addon_armed(id);
+    if let Some((_, t)) = app.st.ui.addon_armed.as_mut() {
+        *t -= crate::state::ARM_MIN_S + 0.1;
+    }
+    let off = !click(app);
+    app.st.settings.set_addon(id, false);
+    app.st.addons.insert(id, AddonStatus::Off);
+    vec![check("armed-switch", first && quick && off, format!("first click kept it on: {first}, a quick second too: {quick}, a later one switched it off: {off}"))]
+}
+
+/// A new install's hint: whole in its island, and gone for good once opened.
+fn hint_checks(app: &mut App) -> Vec<Check> {
+    let text = app.st.open_hint().unwrap_or_default();
+    let body = app.island_body();
+    let (mode, _) = app.selftest_mode();
+    let need = app.selftest_text_w(text);
+    let whole = !text.is_empty() && mode == Mode::Idle && need + 16.0 <= body.w;
+    let was = app.st.store.open_hint;
+    app.selftest_set_expanded(true);
+    app.selftest_set_expanded(false);
+    let gone = !app.st.store.open_hint && app.st.open_hint().is_none();
+    app.st.store.open_hint = was;
+    vec![check("open-hint", whole && gone, format!("'{text}' {need:.0} DIP in {:.0}; gone once opened: {gone}", body.w))]
+}
 
 /// How far the self-test drags the island to the right (DIPs).
 const DRAG_DX: f32 = 560.0;
@@ -760,7 +839,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 136] = [
+const SCENES: [Scene; 142] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -940,6 +1019,12 @@ const SCENES: [Scene; 136] = [
     Scene::TaskDueWidest,
     Scene::HeaderFull,
     Scene::TodayTyping,
+    Scene::IdleHint,
+    Scene::IdleHintPoint,
+    Scene::AddonsArmed,
+    Scene::AddonsSetup,
+    Scene::TodayUndo,
+    Scene::TodayFocused,
 ];
 
 /// Aurora runs only, after [`SCENES`]: the colour of a day, a custom one and a
@@ -1071,6 +1156,12 @@ impl Scene {
             Scene::TaskDueWidest => "page-tasks-due-widest".into(),
             Scene::HeaderFull => "page-header-full".into(),
             Scene::TodayTyping => "page-today-typing".into(),
+            Scene::IdleHint => "idle-hint".into(),
+            Scene::IdleHintPoint => "idle-hint-point".into(),
+            Scene::AddonsArmed => "page-addons-armed".into(),
+            Scene::AddonsSetup => "page-addons-setup".into(),
+            Scene::TodayUndo => "page-today-undo".into(),
+            Scene::TodayFocused => "page-today-focused".into(),
             Scene::AuroraDaily => "aurora-daily".into(),
             Scene::AuroraCustom => "aurora-custom".into(),
             Scene::AuroraCustomPage => "page-aurora-custom".into(),
@@ -1099,14 +1190,14 @@ impl Scene {
             | Scene::SettingsTabs
             | Scene::SettingsTabsStore
             | Scene::SettingsAsideStay => Some(PageKind::Settings),
-            Scene::AddonsDownloading | Scene::AddonsOn | Scene::AddonsOffline | Scene::AddonsFailed => Some(PageKind::Addons),
+            Scene::AddonsDownloading | Scene::AddonsOn | Scene::AddonsOffline | Scene::AddonsFailed | Scene::AddonsArmed | Scene::AddonsSetup => Some(PageKind::Addons),
             Scene::JaOffer | Scene::JaGetting => Some(PageKind::Media),
             Scene::PrayerPicker | Scene::PrayerPickerWorld | Scene::PrayerWorld | Scene::PrayerMuhammadiyah | Scene::PrayerPickerFollow | Scene::PrayerPickerPoint => Some(PageKind::Prayer),
             Scene::ScriptReading => Some(PageKind::Script),
             Scene::NotifyAsk | Scene::NotifyNoPackage | Scene::NotifyDnd => Some(PageKind::Notifications),
             Scene::IslandOpenAtEdge | Scene::LyricsOther | Scene::LyricsOtherLooking | Scene::LyricsBrowse => Some(PageKind::Media),
             Scene::TaskDuePicker | Scene::TaskDueWidest => Some(PageKind::Tasks),
-            Scene::TodayRepeat | Scene::TodayLightAccent | Scene::TodayWidest | Scene::TodayMonths | Scene::TodayTyping => Some(PageKind::Today),
+            Scene::TodayRepeat | Scene::TodayLightAccent | Scene::TodayWidest | Scene::TodayMonths | Scene::TodayTyping | Scene::TodayUndo | Scene::TodayFocused => Some(PageKind::Today),
             Scene::HeaderFull => Some(PageKind::Screentime),
             Scene::ClipPictures | Scene::ClipPicturesEnd | Scene::ClipEmpty => Some(PageKind::Clipboard),
             Scene::KaraokePage => Some(PageKind::Media),
@@ -2044,21 +2135,44 @@ impl SelfTest {
                 if !list.contains(&(screen, false, "")) {
                     list.push((screen, false, ""));
                 }
-                // Aurora: Island again with Custom picked, dark and light.
+                // Aurora: Appearance again with Custom picked, dark and light.
+                let look = crate::settings_window::Section::Appearance;
                 if self.theme == Theme::Aurora {
-                    let island = crate::settings_window::Section::Island;
                     let custom = "-aurora-custom";
-                    list.extend([(island, false, custom), (island, true, custom), (island, false, "-aurora-sliders")]);
+                    list.extend([(look, false, custom), (look, true, custom), (look, false, "-aurora-sliders")]);
                     app.st.settings.cover_tint = true;
                 }
+                // The other looks' own settings under the cards, the Alarm
+                // group with Sounds off, and an armed switch in Tabs.
+                let general = crate::settings_window::Section::General;
+                list.extend([(look, false, "-smoke"), (look, false, "-aurora-group"), (general, false, "-silent"), (crate::settings_window::Section::Tabs, false, "-armed")]);
                 match list.get(k) {
                     Some(&(section, light, custom)) => {
                         let colour_was = app.st.settings.aurora_colour;
                         if custom.starts_with("-aurora") {
                             app.st.settings.aurora_colour = AuroraColour::Custom;
                         }
-                        if custom == "-aurora-sliders" {
-                            app.selftest_settings_wheel(-5.0);
+                        let theme_was = app.st.settings.theme;
+                        if custom.starts_with("-aurora") || custom == "-smoke" {
+                            app.st.settings.theme = if custom == "-smoke" { Theme::Smoke } else { Theme::Aurora };
+                            // Its group is under the cards: scrolled to.
+                            app.selftest_settings_shot(section, light);
+                            app.selftest_settings_wheel(if custom == "-aurora-custom" { -5.0 } else { -20.0 });
+                        }
+                        let sounds_was = app.st.settings.sounds;
+                        if custom == "-silent" {
+                            app.st.settings.sounds = false;
+                            app.selftest_settings_shot(section, light);
+                            app.selftest_settings_wheel(-10.0);
+                        }
+                        if custom == "-armed" {
+                            let id = poni_core::addons::SCREEN_TIME.id;
+                            app.st.settings.set_addon(id, true);
+                            app.st.screen.add(&app.st.local.day_key(), "code.exe", "Visual Studio Code", "", 3600);
+                            app.st.now = app.st.now.max(clock::mono());
+                            app.st.ui.addon_armed = Some((id, app.st.now));
+                            app.selftest_settings_shot(section, light);
+                            app.selftest_settings_wheel(-20.0);
                         }
                         if custom == "-update" {
                             app.st.store.update_latest = Some("9.9.9".into());
@@ -2094,6 +2208,12 @@ impl SelfTest {
                             };
                         }
                         app.st.settings.aurora_colour = colour_was;
+                        app.st.settings.theme = theme_was;
+                        app.st.settings.sounds = sounds_was;
+                        if custom == "-armed" {
+                            app.st.settings.set_addon(poni_core::addons::SCREEN_TIME.id, false);
+                            app.st.ui.addon_armed = None;
+                        }
                         app.st.store.update_latest = None;
                         if section == prayer {
                             match prayer_was.0 {
@@ -2904,6 +3024,35 @@ impl SelfTest {
             }
         }
         seed_screentime(st, scene, self.theme);
+        // Screen time on with a counted day, its switch clicked once.
+        st.ui.addon_armed = None;
+        st.settings.set_addon(poni_core::addons::SCREEN_TIME.id, false);
+        if scene == Scene::AddonsArmed {
+            let id = poni_core::addons::SCREEN_TIME.id;
+            st.settings.set_addon(id, true);
+            st.addons.insert(id, AddonStatus::Ready);
+            st.screen.add(&st.local.day_key(), "code.exe", "Visual Studio Code", "", 3600);
+            st.ui.addon_armed = Some((id, st.now));
+        }
+        st.notify_setup = scene == Scene::AddonsSetup;
+        // The new install's hint, only in its own scenes.
+        st.store.open_hint = matches!(scene, Scene::IdleHint | Scene::IdleHintPoint);
+        st.settings.make_way = match scene {
+            Scene::IdleHint => true,
+            Scene::IdleHintPoint => false,
+            _ => poni_core::settings::Settings::default().make_way,
+        };
+        // Today's delete: two events, and one deleted before the picture.
+        st.store.agenda.events.retain(|e| !UNDO_EVENTS.contains(&e.title.as_str()));
+        st.ui.cal_undo = None;
+        if scene == Scene::TodayUndo {
+            let d = st.local;
+            for title in UNDO_EVENTS {
+                st.store.agenda.add(title, d.year, d.month, d.day, Every::Weeks(2), Some(30), Some(9 * 60));
+            }
+            let gone = st.store.agenda.events.pop().expect("just added");
+            st.ui.cal_undo = Some((vec![CalGone::Event(st.store.agenda.events.len(), gone)], st.now));
+        }
         seed_notifications(st, scene);
         if scene.media_playing() {
             st.lyrics.wants_ja_readings = self.lyrics.wants_ja_readings || matches!(scene, Scene::JaOffer | Scene::JaGetting);
@@ -2953,7 +3102,12 @@ impl SelfTest {
         app.selftest_window_under(scene.window_under());
         app.selftest_hover(None);
         app.selftest_set_expanded(scene.expanded());
-        app.selftest_focus(wid("today.input"), (scene == Scene::TodayTyping).then_some(TYPED_TITLE.len()));
+        let caret = match scene {
+            Scene::TodayTyping => Some(TYPED_TITLE.len()),
+            Scene::TodayFocused | Scene::TodayWidest | Scene::TodayMonths => Some(0),
+            _ => None,
+        };
+        app.selftest_focus(wid("today.input"), caret);
         if matches!(scene, Scene::LyricsOther | Scene::LyricsOtherLooking) {
             app.st.lyrics.other_note = if scene == Scene::LyricsOtherLooking { crate::pages::media::OTHER_LOOKING.into() } else { String::new() };
             // Offered for LRCLIB's lyrics only.
@@ -3306,7 +3460,7 @@ impl SelfTest {
             let pill = crate::pill::on(self.theme);
             // The Diorama theme's resting pill is its picture (for the clock,
             // the Minimal look and, the status bar being Pill's own, Status).
-            let picture = self.theme == Theme::Diorama && app.selftest_mode().0 == Mode::Idle && crate::pill::diorama::shows(&app.st);
+            let picture = self.theme == Theme::Diorama && app.selftest_mode().0 == Mode::Idle && crate::pill::diorama::shows(&app.st) && app.st.open_hint().is_none();
             let edge = if pill { body.y } else { 0.0 };
             let top = ((edge + 3.0) * scale).round() as i32;
             let [b, g, r, a] = frame.at(cx, top);
@@ -3710,6 +3864,40 @@ impl SelfTest {
         }
         if scene.moved() {
             checks.push(on_screen_check(app, scene));
+        }
+        if matches!(scene, Scene::Page(PageKind::Today) | Scene::TodayTyping | Scene::TodayFocused) {
+            // The add line's pills: gone at rest, there while it's in use.
+            let want = scene != Scene::Page(PageKind::Today);
+            let there = ["today.time", "today.remind", "today.every"].iter().all(|id| app.selftest_hit_center(wid(id)).is_some());
+            checks.push(check("today-pills", there == want, format!("pills there: {there}, want {want}")));
+        }
+        if scene == Scene::TodayFocused {
+            // A press on a pill leaves the keyboard in the line, so they stay.
+            let bell = app.selftest_hit_center(wid("today.remind"));
+            app.selftest_text_focus(true);
+            if let Some(p) = bell {
+                app.selftest_press(p);
+                app.selftest_button_up(p);
+                app.selftest_frame();
+                app.selftest_frame();
+            }
+            let kept = bell.is_some() && app.selftest_hit_center(wid("today.time")).is_some();
+            app.selftest_text_focus(false);
+            checks.push(check("today-pill-press", kept, format!("pills after pressing the bell: {kept}")));
+        }
+        if scene == Scene::TodayUndo {
+            checks.extend(today_undo_checks(app));
+        }
+        if scene == Scene::AddonsArmed {
+            checks.extend(armed_switch_checks(app));
+        }
+        if scene == Scene::AddonsSetup {
+            // Drawn, never pressed: it would start the script.
+            let there = app.selftest_hit_center(wid("addons.setup")).is_some();
+            checks.push(check("notify-setup", there, format!("Set up button there: {there}")));
+        }
+        if matches!(scene, Scene::IdleHint | Scene::IdleHintPoint) {
+            checks.extend(hint_checks(app));
         }
         if scene == Scene::PrayerOk {
             // After OK: the song and its sung line until Ashar, as before the countdown.

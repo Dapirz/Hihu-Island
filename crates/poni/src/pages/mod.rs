@@ -606,7 +606,7 @@ pub(crate) fn draw_header(ui: &mut Ui, st: &mut AppState, r: Rect, page: PageKin
     }
     // Settings: the gear is lit like a selected tab while its page shows,
     // and a second press goes back to the page it was pressed on. The page
-    // has the everyday settings; its last row opens Advanced settings, the
+    // has the everyday settings; its last row opens All settings, the
     // window with every setting.
     if gear_r.x > tabs_end + 8.0 {
         if gear_k > 0.0 {

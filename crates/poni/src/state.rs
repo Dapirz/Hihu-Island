@@ -371,6 +371,12 @@ pub struct PageUiState {
     /// replaces everything with the backup. And the line beside Backup.
     pub import_armed_until: f64,
     pub backup_note: Option<String>,
+    /// An add-on's switch was clicked once while switching it off would
+    /// delete history: which one, and when (mono seconds). A second click
+    /// within [`ARM_S`] switches it off ([`AppState::addon_click`]).
+    pub addon_armed: Option<(&'static str, f64)>,
+    /// What Today's delete removed, and when, for its "Undo".
+    pub cal_undo: Option<(Vec<CalGone>, f64)>,
     /// A prayer's moment glows round the island's edge until then (mono
     /// seconds): its adzan notice, as Poni's does.
     pub glow_until: f64,
@@ -412,6 +418,21 @@ pub struct PageUiState {
     pub update_busy: bool,
     pub update_note: Option<UpdateNote>,
 }
+
+/// Something Today deleted, with its place in its list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CalGone {
+    Event(usize, poni_core::agenda::Event),
+    Task(usize, poni_core::todo::Task),
+}
+
+/// How long a first click on an add-on's switch stays armed (seconds).
+pub const ARM_S: f64 = 5.0;
+/// A second click counts only after this long, so a quick double click
+/// isn't both.
+pub const ARM_MIN_S: f64 = 0.4;
+/// What an armed add-on's row says.
+pub const ARMED_LINE: &str = "Deletes its history. Click again to switch off.";
 
 /// What the Screen time page shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -647,6 +668,9 @@ pub struct AppState {
     /// can't, so it offers no Notifications at all. Set once at start (the
     /// self-test sets it per scene).
     pub notify_can: bool,
+    /// This copy can't, but the installer's setup script is beside it
+    /// (`shell::notify_setup_script`): a "Set up" button shows.
+    pub notify_setup: bool,
     /// Side effects requested during the frame.
     pub cmds: Vec<Command>,
 }
@@ -720,6 +744,7 @@ impl AppState {
             script_hidden: None,
             notify_access: NotifyAccess::Unknown,
             notify_can: false,
+            notify_setup: false,
             cmds: Vec::new(),
         };
         // On ones start by checking their files (the worker reports back);
@@ -761,6 +786,56 @@ impl AppState {
     /// switched off, where this copy can read them (`notify_can`).
     pub fn notifications_on(&self) -> bool {
         self.notify_can && self.addon(poni_core::addons::NOTIFICATIONS.id) == AddonStatus::Ready
+    }
+
+    /// Switching the add-on `id` off would delete something: counted screen
+    /// time, or kept copies.
+    pub fn addon_has_history(&self, id: &str) -> bool {
+        if id == poni_core::addons::SCREEN_TIME.id {
+            self.screen.days.keys().chain(self.screen.totals.keys()).any(|d| self.screen.total(d) > 0)
+        } else {
+            id == poni_core::addons::CLIPBOARD.id && !self.clip.is_empty()
+        }
+    }
+
+    /// Whether the add-on `id`'s switch waits for its second click.
+    pub fn addon_armed(&self, id: &str) -> bool {
+        self.ui.addon_armed.is_some_and(|(a, at)| a == id && self.now < at + ARM_S)
+    }
+
+    /// A click on add-on `id`'s switch, which is `on`: true when it should
+    /// flip now. Switching off something with history takes a second click,
+    /// at least [`ARM_MIN_S`] and at most [`ARM_S`] after the first.
+    pub fn addon_click(&mut self, id: &'static str, on: bool) -> bool {
+        if !on || !self.addon_has_history(id) {
+            self.ui.addon_armed = None;
+            return true;
+        }
+        match self.ui.addon_armed.filter(|_| self.addon_armed(id)) {
+            Some((_, at)) if self.now - at < ARM_MIN_S => false,
+            Some(_) => {
+                self.ui.addon_armed = None;
+                true
+            }
+            None => {
+                self.ui.addon_armed = Some((id, self.now));
+                false
+            }
+        }
+    }
+
+    /// The words on a new install's closed island until it is first opened
+    /// (None: it was, or the island is Hidden).
+    pub fn open_hint(&self) -> Option<&'static str> {
+        if !self.store.open_hint || self.settings.idle_style == poni_core::settings::IdleStyle::Hidden {
+            return None;
+        }
+        Some(match (self.settings.make_way, self.settings.open_on_click) {
+            (true, false) => "Push to the top edge to open",
+            (true, true) => "Click the top edge to open",
+            (false, true) => "Click to open",
+            (false, false) => "Point here to open",
+        })
     }
 
     /// The Screen time add-on is on: it counts and its tab shows.
@@ -1064,6 +1139,48 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn switching_off_an_addon_with_history_takes_two_clicks() {
+        let id = poni_core::addons::SCREEN_TIME.id;
+        let mut st = AppState::new(Settings::default(), Store::default());
+        st.now = 100.0;
+        // Nothing counted: off at once; on never asks.
+        assert!(st.addon_click(id, true));
+        assert!(st.addon_click(id, false));
+        st.screen.add("2026-12-30", "code.exe", "Code", "", 60);
+        assert!(!st.addon_click(id, true), "the first click only asks");
+        assert!(st.addon_armed(id));
+        st.now += 0.1;
+        assert!(!st.addon_click(id, true), "a double click's second is not the second");
+        st.now += 0.4;
+        assert!(st.addon_click(id, true));
+        assert!(!st.addon_armed(id));
+        // Run out: the next click asks again.
+        assert!(!st.addon_click(id, true));
+        st.now += ARM_S + 0.1;
+        assert!(!st.addon_armed(id));
+        assert!(!st.addon_click(id, true));
+        // Kept copies too; an add-on that keeps nothing never asks.
+        let clip = poni_core::addons::CLIPBOARD.id;
+        assert!(st.addon_click(clip, true));
+        st.clip.push("copied", 1);
+        assert!(!st.addon_click(clip, true));
+        assert!(st.addon_click(poni_core::addons::PING.id, true));
+    }
+
+    #[test]
+    fn a_new_installs_hint_says_how_it_opens() {
+        let mut st = AppState::new(Settings::default(), Store::default());
+        assert_eq!(st.open_hint(), None, "data from before has none");
+        st.store.open_hint = true;
+        for (make_way, click, want) in [(true, false, "Push to the top edge to open"), (true, true, "Click the top edge to open"), (false, true, "Click to open"), (false, false, "Point here to open")] {
+            (st.settings.make_way, st.settings.open_on_click) = (make_way, click);
+            assert_eq!(st.open_hint(), Some(want));
+        }
+        st.settings.idle_style = poni_core::settings::IdleStyle::Hidden;
+        assert_eq!(st.open_hint(), None);
+    }
+
     #[test]
     fn the_adzan_s_stop_comes_back_until_the_adzan_ends() {
         let mut st = super::AppState::new(Default::default(), Default::default());

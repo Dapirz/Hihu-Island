@@ -13,7 +13,8 @@
 //! ([`open_startup_settings`]) and Settings > Privacy > Notifications
 //! ([`open_notification_settings`]), constant URIs; and an app
 //! by its AppUserModelID in the Apps folder ([`open_app`]), the characters
-//! of an id only.
+//! of an id only. And Windows PowerShell running the installer's own
+//! Notifications script ([`run_notify_setup`]).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::core::{w, HSTRING};
@@ -31,6 +32,28 @@ const MAX_TARGET_CHARS: usize = 32_767;
 const LOG_CHARS: usize = 260;
 
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// The installer's script that sets Notifications up, when this copy was
+/// installed with it: `<exe folder>\setup\tools\notifications.ps1`.
+pub fn notify_setup_script() -> Option<std::path::PathBuf> {
+    let script = std::env::current_exe().ok()?.parent()?.join("setup").join("tools").join("notifications.ps1");
+    script.is_file().then_some(script)
+}
+
+/// Run it as the installer's Start menu shortcut does (hihu.iss, [Icons]):
+/// Windows PowerShell in a window of its own. Only ever on the person's click.
+pub fn run_notify_setup() {
+    let Some(script) = notify_setup_script() else { return };
+    run("notifications setup", move || {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let shell = HSTRING::from(std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe").as_os_str());
+        let args = HSTRING::from(format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", script.display()));
+        let r = unsafe { ShellExecuteW(None, w!("open"), &shell, &args, None, SW_SHOWNORMAL) };
+        if (r.0 as isize) <= 32 {
+            crate::pwarn!("notifications: couldn't start the setup script ({})", r.0 as isize);
+        }
+    });
+}
 
 /// Open a file, folder or URL with its default handler (asynchronously).
 pub fn open(target: &str) {

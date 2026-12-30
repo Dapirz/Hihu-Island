@@ -1624,7 +1624,7 @@ impl Gfx {
     }
 
     /// A text layout that isn't kept.
-    fn new_layout(&mut self, s: &str, st: &TextStyle, w: f32, h: f32) -> Result<IDWriteTextLayout> {
+    pub(crate) fn new_layout(&mut self, s: &str, st: &TextStyle, w: f32, h: f32) -> Result<IDWriteTextLayout> {
         let fmt = self.format(st.size, st.weight, st.wrap)?;
         let text = wide(s);
         unsafe {

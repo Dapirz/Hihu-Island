@@ -99,7 +99,7 @@ fn icon(a: &Addon) -> Icon {
 }
 
 pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
-    let intro = "Every feature's switch. Off, it doesn't run; switching off deletes any download.";
+    let intro = "Every feature's switch. Off, it doesn't run and its download or history goes.";
     ui.c.text(intro, Rect::new(area.x, area.y, area.w, INTRO_H), &TextStyle::footnote().color(palette::TEXT_DIM));
     // The last row's hover wash meets the Pill card's rounded corners.
     let card = super::card::pill_card(st, area);
@@ -108,9 +108,14 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     CUT.with_borrow_mut(Vec::clear);
     for (i, a) in rows.iter().enumerate() {
         let row = Rect::new(area.x, area.y + ROWS_Y + i as f32 * h, area.w, h);
-        if addon_row(ui, st, row, i, a, card) {
+        let (clicked, setup) = addon_row(ui, st, row, i, a, card);
+        if setup {
+            st.cmd(Command::NotifySetup);
+        } else if clicked {
             let on = status(st, a).is_on();
-            if !on && !a.pinned() {
+            if !st.addon_click(a.id, on) {
+                // Its first click: the row asks for one more.
+            } else if !on && !a.pinned() {
                 // This build can't get its files: it stays off, and its line says why.
                 st.addons.insert(a.id, Status::Unpinned);
             } else {
@@ -121,8 +126,9 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     }
 }
 
-/// Returns true when the row was clicked. `card`: the Pill card (`card::pill_card`).
-fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Option<(Rect, f32)>) -> bool {
+/// Returns whether the row was clicked, and its "Set up" button. `card`: the
+/// Pill card (`card::pill_card`).
+fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Option<(Rect, f32)>) -> (bool, bool) {
     let status = status(st, a);
     let accent = st.accent;
     let hit = Rect::new(r.x - ROW_BLEED, r.y + 2.0, r.w + 2.0 * ROW_BLEED, r.h - 4.0);
@@ -143,12 +149,12 @@ fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Opt
     } else {
         (BADGE, 0.0)
     };
-    ui.c.fill_circle(Point::new(r.x + BADGE / 2.0, cy), badge / 2.0, accent.with_alpha(0.18));
-    let glyph = if one_line { 14.0f32.min(r.h - 8.0) } else { 18.0 };
-    ui.c.icon(icon(a), Rect::from_center(Point::new(r.x + BADGE / 2.0, cy), glyph, glyph), accent);
-
     let sw = Rect::new(r.right() - SWITCH_W, cy - SWITCH_H / 2.0, SWITCH_W, SWITCH_H);
     let k = ui.fade(wid_n("addons.switch", i as u64), f32::from(u8::from(status.is_on())));
+    // The icon takes the accent with the switch; off, it is grey.
+    ui.c.fill_circle(Point::new(r.x + BADGE / 2.0, cy), badge / 2.0, Color::lerp(Color::white(0.10), accent.with_alpha(0.18), k));
+    let glyph = if one_line { 14.0f32.min(r.h - 8.0) } else { 18.0 };
+    ui.c.icon(icon(a), Rect::from_center(Point::new(r.x + BADGE / 2.0, cy), glyph, glyph), Color::lerp(palette::TEXT_DIM, accent, k));
     crate::pages::settings::draw_switch(ui.c, sw, k, accent);
     let edge = sw.x;
     // The size, while there is a choice to make.
@@ -160,13 +166,29 @@ fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Opt
         ui.c.text(&size, Rect::new(edge - 10.0 - w, r.y, w, r.h), &style);
         text_right = edge - 10.0 - w - 16.0;
     }
+    // Notifications this copy can't read yet, with the script that fixes it.
+    let unset = a.id == poni_core::addons::NOTIFICATIONS.id && !st.notify_can;
+    let mut setup = false;
+    if unset && st.notify_setup {
+        let w = ui.pill_width("Set up", false, true);
+        // Inside the row's own click area.
+        let h = crate::ui::PILL_SMALL.min(hit.h);
+        let pr = Rect::new(text_right - w + 6.0, cy - h / 2.0, w, h);
+        setup = ui.pill(crate::ui::wid("addons.setup"), pr, "Set up", None, crate::ui::PillStyle::UtilityAccent(accent)).clicked;
+        text_right = pr.x - 10.0;
+    }
 
     let x = r.x + TEXT_X;
     let w = (text_right - x).max(0.0);
-    let line_color = if status == Status::Failed { palette::ORANGE } else { palette::TEXT_DIM };
+    let armed = st.addon_armed(a.id);
+    let line_color = if armed || status == Status::Failed { palette::ORANGE } else { palette::TEXT_DIM };
     // A built-in one says what it does, on or off; Notifications says how to
     // set it up when this copy can't read notifications.
-    let line = if a.id == poni_core::addons::NOTIFICATIONS.id && !st.notify_can {
+    let line = if armed {
+        crate::state::ARMED_LINE.to_string()
+    } else if unset && st.notify_setup {
+        "Not set up yet.".to_string()
+    } else if unset {
         "Set it up from the Start menu first.".to_string()
     } else if !a.downloads() {
         a.blurb.to_string()
@@ -203,7 +225,7 @@ fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Opt
             ui.c.fill_rrect(Rect::new(bar.x, bar.y, (bar.w * p).max(BAR_H), BAR_H), BAR_H / 2.0, accent);
         }
     }
-    resp.clicked
+    (resp.clicked && !setup, setup)
 }
 
 #[cfg(test)]

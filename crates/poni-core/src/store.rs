@@ -56,6 +56,10 @@ pub struct Store {
     /// The newer release it named ("1.2.3"), until one asked says otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_latest: Option<String>,
+    /// A new install that hasn't opened the island yet: the closed island
+    /// says how. Missing (an existing person's file) means it has.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open_hint: bool,
 }
 
 impl Default for Store {
@@ -73,6 +77,7 @@ impl Default for Store {
             agenda: crate::agenda::Agenda::default(),
             update_checked: None,
             update_latest: None,
+            open_hint: false,
         }
     }
 }
@@ -416,6 +421,13 @@ fn sync_parent_dir(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_from_before_the_hint_reads_as_opened_and_writes_no_field() {
+        let old: super::Store = serde_json::from_str(r#"{"version":1}"#).unwrap();
+        assert!(!old.open_hint);
+        assert!(!serde_json::to_string(&old).unwrap().contains("open_hint"));
+    }
+
     use super::*;
 
     fn tmpdir(name: &str) -> PathBuf {

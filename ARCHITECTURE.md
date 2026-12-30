@@ -208,7 +208,8 @@ or timer in every theme.
 A `poni_core::addons::Addon` in `ALL`, its icon in `pages/addons.rs`, what turns it on and
 off in `settings_changed`, and an `AppState` check such as `ping_on`. Off means no thread,
 timer, tab or Settings section, and data it collected is deleted if the feature says so.
-An add-on with no files is just a switch.
+An add-on with no files is just a switch. Every switch that can turn one off goes through
+`AppState::addon_click`, which asks twice when there is history to lose.
 
 ## Themes
 

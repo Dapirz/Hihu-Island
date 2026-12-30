@@ -497,7 +497,23 @@ pub fn collapsed_scale(m: &Mode, st: &AppState) -> f32 {
     }
 }
 
+/// A new install's closed island, until it has been opened: how to open it,
+/// in place of the clock (or whatever rests there), in every theme.
+fn hint_geom(st: &AppState, text: &str) -> Geom {
+    // About 7 DIPs a letter of the body's semibold, and air at both ends.
+    let w = (text.chars().count() as f32 * 7.0 + 32.0).ceil();
+    let w = (w / 2.0).ceil() * 2.0;
+    if crate::pill::on(st.settings.theme) {
+        Geom::new(w, 32.0, 16.0)
+    } else {
+        Geom::new(w, 30.0, 14.0)
+    }
+}
+
 fn base_geom(m: &Mode, st: &AppState) -> Geom {
+    if let Some(text) = st.open_hint().filter(|_| *m == Mode::Idle) {
+        return hint_geom(st, text);
+    }
     if let Some(g) = crate::pill::geom(m, st) {
         return g;
     }
@@ -690,7 +706,7 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
             next = Some(next.map_or(t, |n: f64| n.min(t)));
         }
     };
-    if *m == Mode::Idle && st.settings.idle_style == IdleStyle::Eyes && !crate::pill::diorama::shows(st) {
+    if *m == Mode::Idle && st.settings.idle_style == IdleStyle::Eyes && !crate::pill::diorama::shows(st) && st.open_hint().is_none() {
         // (The Diorama theme rests as its picture, which has no eyes to blink.)
         let phase = now % BLINK_PERIOD;
         consider(if phase < BLINK_LEN { now - phase + BLINK_LEN } else { now - phase + BLINK_PERIOD });
@@ -828,6 +844,10 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
         Mode::Activity(Activity::LyricsTimer) => true,
         _ => false,
     };
+    if let Some(text) = st.open_hint().filter(|_| *m == Mode::Idle) {
+        ui.c.text(text, own, &TextStyle::body().weight(Weight::Semibold).color(Color::white(1.0)).center());
+        return;
+    }
     if !stacked && crate::pill::draw(ui, st, m, own) {
         return;
     }

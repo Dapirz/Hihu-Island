@@ -401,11 +401,14 @@ pub(crate) mod tests {
         }
         // Aurora's deepest ground as it comes (Custom goes to 0.045).
         let aurora = Color::hex(0x26215C);
+        // The lightest ground Cover's colour makes: black, 24 % of a white cover.
+        let cover = Color::lerp(Color::black(1.0), Color::white(1.0), 0.24);
         for windows in colours {
             // As the app holds it: lifted for the dark islands, as it is for
             // Glass. Either may be on light or dark glass (the Settings window).
             let (lifted, base) = (windows.for_dark_accent(), windows.off_grey());
             assert!(lifted.contrast(aurora) >= 4.5, "{windows:?} on Aurora");
+            assert!(lifted.contrast(cover) >= 4.5, "{windows:?} on a white cover's shade");
             for (look, accent) in [(&CLASSIC, lifted), (&SMOKE, lifted), (&PILL, lifted), (&GLASS_DARK, base), (&GLASS_DARK, lifted), (&GLASS_LIGHT, base), (&GLASS_LIGHT, lifted), (&DIORAMA_DAY, base), (&DIORAMA_NIGHT, base)] {
                 let said = format!("{windows:?} on {:?}", look.ground);
                 assert!(look.paint_text(accent).contrast(look.ground) >= 4.5, "text {said}");

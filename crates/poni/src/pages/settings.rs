@@ -1,5 +1,5 @@
 //! Settings page, behind the gear on the right of the header: the everyday
-//! settings. Its last row, Advanced settings, opens the Settings window
+//! settings. Its last row, All settings, opens the Settings window
 //! (`settings_window`) with every setting, and the island closes as the
 //! window opens, so the two never overlap. The window draws this page's
 //! switch, picker and Check now.
@@ -24,7 +24,7 @@ use poni_core::settings::{IdleStyle, Theme};
 
 /// The pickers under their labels (or a row each on a narrow island), then
 /// the switches and choices (three rows), and under a line
-/// Advanced settings. Shorter than the System page (256),
+/// All settings. Shorter than the System page (256),
 /// so the window keeps its size: a new version's Update goes in the
 /// version's row, not a row of its own.
 const ADVANCED_Y: f32 = SWITCHES_Y + ROWS as f32 * ROW_H;
@@ -52,7 +52,7 @@ const STACK_GAP: f32 = 16.0;
 /// The full-screen choice's picker, inside its row.
 const ROW_PICKER_H: f32 = 24.0;
 const SWITCH_W: f32 = 30.0;
-/// Advanced settings' icon: it opens a window of its own.
+/// All settings' icon: it opens a window of its own.
 const ADVANCED_ICON: f32 = 15.0;
 const SWITCH_H: f32 = 18.0;
 const KNOB_INSET: f32 = 2.0;
@@ -121,7 +121,7 @@ const ROWS: usize = if LEFT.len() > RIGHT.len() { LEFT.len() } else { RIGHT.len(
 /// `hide_in_fullscreen` each one sets.
 const FULLSCREEN: [(bool, &str); 2] = [(true, "Hide"), (false, "Stay on top")];
 
-/// Advanced settings, the last row (the self-test presses it).
+/// All settings, the last row (the self-test presses it).
 pub const ADVANCED_ID: &str = "settings.advanced";
 
 pub fn height(_st: &AppState) -> f32 {
@@ -207,7 +207,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     draw_advanced(ui, st, Rect::new(area.x, area.y + ADVANCED_Y, area.w, ROW_H), card);
 }
 
-/// The last row, under a line: Advanced settings, the window with every
+/// The last row, under a line: All settings, the window with every
 /// setting (`Command::OpenSettings`; the island closes as it opens). The
 /// whole row is the button, as a switch's row is.
 fn draw_advanced(ui: &mut Ui, st: &mut AppState, r: Rect, card: Option<(Rect, f32)>) {
@@ -222,7 +222,7 @@ fn draw_advanced(ui: &mut Ui, st: &mut AppState, r: Rect, card: Option<(Rect, f3
     }
     let icon = Rect::new(r.right() - ADVANCED_ICON, r.center().y - ADVANCED_ICON / 2.0, ADVANCED_ICON, ADVANCED_ICON);
     ui.c.icon(Icon::Open, icon, if lit { palette::TEXT } else { palette::TEXT_DIM });
-    ui.c.text("Advanced settings", Rect::new(r.x, r.y, (icon.x - 10.0 - r.x).max(0.0), r.h), &TextStyle::body());
+    ui.c.text("All settings", Rect::new(r.x, r.y, (icon.x - 10.0 - r.x).max(0.0), r.h), &TextStyle::body());
     if resp.clicked {
         st.cmd(Command::OpenSettings);
     }

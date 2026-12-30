@@ -24,6 +24,10 @@ impl App {
             // A ringing alarm has been seen: it goes.
             self.st.alarm_opened();
             self.check_update(false);
+            // Opened once: a new install's hint has done its job.
+            if std::mem::take(&mut self.st.store.open_hint) {
+                self.st.save();
+            }
             unsafe {
                 let _ = KillTimer(self.hwnd, TIMER_REST);
             }
@@ -125,6 +129,8 @@ impl App {
             self.st.ui.cal_month = None;
             self.st.ui.cal_day = None;
             self.st.ui.task_pick_month = None;
+            // An armed add-on switch isn't left armed.
+            self.st.ui.addon_armed = None;
             // Screen time on today again.
             pages::screentime::reset(&mut self.st);
             // Removed pictures' files don't outlast the closing.

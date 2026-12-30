@@ -188,8 +188,9 @@ impl Color {
         }
     }
     /// Windows' accent for the black island: words in it stay at 4.5:1 up to
-    /// Aurora's lightest ground (lifted toward white only as far as that
-    /// takes), and a near-white one is tamed as a cover's is.
+    /// the lightest ground it sits on, black with 24 % of a white cover
+    /// (Cover's colour), and so on Aurora's too (lifted toward white only as
+    /// far as that takes), and a near-white one is tamed as a cover's is.
     pub fn for_dark_accent(self) -> Color {
         let c = if self.luminance() > 0.85 { self.for_island_accent() } else { self };
         c.mix_until(Color::white(1.0), |c| c.rel_luminance() >= DARK_ACCENT_MIN).off_grey()
@@ -210,7 +211,8 @@ impl Color {
 }
 
 /// The least luminance of the accent on a dark island ([`Color::for_dark_accent`]).
-const DARK_ACCENT_MIN: f32 = 0.34;
+/// Black lerped 24 % toward white is 0.047 in luminance, so 4.5:1 needs 0.387.
+const DARK_ACCENT_MIN: f32 = 0.39;
 
 /// The island palette. The island itself is pure black; content is white at
 /// varying opacity plus a few system-style accent colours.
