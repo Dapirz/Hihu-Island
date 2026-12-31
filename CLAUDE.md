@@ -19,11 +19,11 @@ Repo ini fork pribadi dari `lucacadalora/oyenza-studio` (remote `upstream`). Tuj
 - Satu fitur per branch dari `main`, merge kembali ke `main` setelah dites.
 - Ambil update Oyenza: `git fetch upstream`, lalu `git cherry-pick` commit yang dibutuhkan (merge penuh akan sering konflik karena banyak fitur dihapus).
 
-## Yang tidak berlaku dari AGENTS.md
+## Beda dari Oyenza
 
-- Rilis ala Oyenza (tag `ci`, website `site/`, `latest.json` bertanda tangan, Mac signing, creator links): tidak dipakai di fork ini. Hihu punya jalurnya sendiri: installer `installer\hihu.iss` dibuat dengan `tools\installer.ps1`, rilis GitHub `vX.Y.Z` di `Dapirz/Hihu-Island`, dan app hanya mengecek apakah ada versi baru (lihat Settings, data, backup). Versi di `Cargo.toml` (workspace, sekarang 1.1.1) dan crate sendiri di `Cargo.lock`; `crates/poni/res/poni.rc` juga memuat versinya (dicek tes).
-- "Names that stay": tidak berlaku. Nama folder data, mutex, registry dan uninstall key harus diganti ke nama fork supaya tidak bentrok dengan Poni (Bos Digital) atau Oyenza Studio resmi. Keduanya memakai `%APPDATA%\Poni` dan `%LOCALAPPDATA%\Poni`, dan uninstaller Oyenza menghapus `%LOCALAPPDATA%\Poni` seluruhnya.
-- Aturan "Keep it light" tetap berlaku.
+- AGENTS.md sudah berisi aturan Hihu (ditulis ulang 31 Des 2026), dipakai semua agen termasuk Codex. Kalau cherry-pick dari Oyenza menyentuhnya, pertahankan versi Hihu.
+- Rilis ala Oyenza (tag `ci`, website `site/`, `latest.json` bertanda tangan, Mac signing, creator links) tidak dipakai. Hihu punya jalurnya sendiri: installer `installer\hihu.iss` dibuat dengan `tools\installer.ps1`, rilis GitHub `vX.Y.Z` di `Dapirz/Hihu-Island`, dan app hanya mengecek apakah ada versi baru (lihat Settings, data, backup). Versi di `Cargo.toml` (workspace, sekarang 1.1.1) dan crate sendiri di `Cargo.lock`; `crates/poni/res/poni.rc` juga memuat versinya (dicek tes).
+- Nama folder data, mutex, registry dan uninstall key memakai nama fork supaya tidak bentrok dengan Poni (Bos Digital) atau Oyenza Studio resmi. Keduanya memakai `%APPDATA%\Poni` dan `%LOCALAPPDATA%\Poni`, dan uninstaller Oyenza menghapus `%LOCALAPPDATA%\Poni` seluruhnya.
 
 ## Fitur
 
