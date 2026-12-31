@@ -86,18 +86,239 @@ pub(crate) fn read(src: &str) -> Option<Vec<FileLine>> {
 }
 
 /// Give each line of `l` that has no words those of the file's line it is
-/// paired with ([`pair`]).
+/// paired with ([`pair`]), else those whose letters it spells
+/// ([`by_letters`]).
 pub(crate) fn attach(l: &mut Lyrics, file: &[FileLine]) {
     let ours: Vec<(&str, f64)> = l.lines.iter().map(|x| (x.text.as_str(), x.time_s)).collect();
     let theirs: Vec<(&str, f64)> = file.iter().map(|x| (x.text.as_str(), x.start_s)).collect();
+    // The file's line each of ours got its words from.
+    let mut took = vec![None; l.lines.len()];
     for (i, j) in pair(&ours, &theirs, SAME_START_S) {
         let line = &mut l.lines[i];
-        if line.words.is_empty() {
-            if let Some(words) = place(&line.text, &file[j].words) {
-                line.set_words(words, file[j].end_s);
-            }
+        let has = !line.words.is_empty() || place(&line.text, &file[j].words).is_some_and(|words| line.set_words(words, file[j].end_s));
+        if has {
+            took[i] = Some(j);
         }
     }
+    by_letters(l, file, &took);
+}
+
+// ------------------------------------------------------------ by letters
+
+/// A line's letters times its candidates' letters that are looked through,
+/// at most; and the same for all of a song's lines together.
+const LINE_CELLS: usize = 250_000;
+const SONG_CELLS: usize = 8_000_000;
+/// The file's words looked at for one line.
+const LINE_WORDS: usize = 1_000;
+/// A word may start this long after the next line does.
+const LATE_S: f64 = 0.3;
+/// How long the last line's words are looked for.
+const LAST_LINE_S: f64 = 10.0;
+
+/// One of the file's words, as letters.
+struct Sung {
+    time_s: f64,
+    /// Where its letters are in the stream, and how many.
+    first: usize,
+    len: usize,
+    /// The marks it is written to begin with, as in `'cause`.
+    lead: Vec<char>,
+    /// Its file line's end, when it is that line's last word.
+    end_s: Option<f64>,
+}
+
+/// The letters and digits of `text` in lowercase (a char at a time, as in
+/// [`place`]), each with the place of its char.
+fn letters(text: &str) -> impl Iterator<Item = (char, usize)> + '_ {
+    text.chars().enumerate().map(|(i, c)| (c.to_lowercase().next().unwrap_or(c), i)).filter(|(c, _)| c.is_alphanumeric())
+}
+
+/// Lines still without words, whose line breaks or spelling differ from the
+/// file's: match their letters against those of the words sung in their time,
+/// in the file's lines that no line of ours has taken. Order is kept, and a
+/// word goes to one line.
+fn by_letters(l: &mut Lyrics, file: &[FileLine], took: &[Option<usize>]) {
+    if l.lines.iter().all(|x| !x.words.is_empty() || x.text.trim().is_empty()) {
+        return;
+    }
+    let mut used = vec![false; file.len()];
+    for &j in took.iter().flatten() {
+        used[j] = true;
+    }
+    let mut stream: Vec<char> = Vec::new();
+    let mut words: Vec<Sung> = Vec::new();
+    // The words before each of the file's lines.
+    let mut before = Vec::with_capacity(file.len());
+    for (line, used) in file.iter().zip(used) {
+        before.push(words.len());
+        if used {
+            continue;
+        }
+        let from = words.len();
+        for (text, time_s) in &line.words {
+            let first = stream.len();
+            stream.extend(letters(text).map(|(c, _)| c));
+            if stream.len() > first {
+                let lead = text.trim_start().chars().take_while(|c| !c.is_alphanumeric()).collect();
+                words.push(Sung { time_s: *time_s, first, len: stream.len() - first, lead, end_s: None });
+            }
+        }
+        if words.len() > from {
+            words.last_mut().expect("just pushed").end_s = line.end_s;
+        }
+    }
+    // Times only grow in a good file; these two bound a window in any.
+    let latest: Vec<f64> = words.iter().scan(f64::MIN, |m, w| {
+        *m = m.max(w.time_s);
+        Some(*m)
+    }).collect();
+    let mut earliest: Vec<f64> = words.iter().rev().scan(f64::MAX, |m, w| {
+        *m = m.min(w.time_s);
+        Some(*m)
+    }).collect();
+    earliest.reverse();
+    // Where the next line that already has words stands in the stream.
+    let mut until = vec![words.len(); l.lines.len()];
+    let mut next = words.len();
+    for i in (0..l.lines.len()).rev() {
+        until[i] = next;
+        if let Some(j) = took[i] {
+            next = before[j];
+        }
+    }
+    let mut from = 0;
+    let mut budget = SONG_CELLS;
+    for i in 0..l.lines.len() {
+        if let Some(j) = took[i] {
+            from = from.max(before[j]);
+        }
+        let t = l.lines[i].time_s;
+        let end = l.lines.get(i + 1).map_or(t + LAST_LINE_S, |x| x.time_s) + LATE_S;
+        let line = &mut l.lines[i];
+        if !line.words.is_empty() {
+            continue;
+        }
+        let ours: Vec<(char, usize)> = letters(&line.text).collect();
+        let cjk = ours.iter().any(|&(c, _)| matches!(c, '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}'));
+        if ours.len() < if cjk { 2 } else { 3 } {
+            continue;
+        }
+        let a = from.max(latest.partition_point(|&s| s < t - SAME_START_S));
+        let b = until[i].min(earliest.partition_point(|&s| s <= end)).min(a.saturating_add(LINE_WORDS));
+        // The candidates' letters: each one's word and place in the stream.
+        let room = LINE_CELLS.min(budget) / ours.len();
+        let mut theirs: Vec<(char, usize)> = Vec::new();
+        for (k, w) in words.iter().enumerate().take(b).skip(a) {
+            if w.time_s >= t - SAME_START_S && w.time_s <= end {
+                if theirs.len() + w.len > room {
+                    theirs.clear();
+                    break;
+                }
+                theirs.extend(stream[w.first..w.first + w.len].iter().map(|&c| (c, k)));
+            }
+        }
+        if theirs.is_empty() {
+            continue;
+        }
+        budget -= ours.len() * theirs.len();
+        let found = align(&ours, &theirs, |k| (words[k].time_s - t).abs());
+        let (Some(&(_, head)), Some(&(_, tail))) = (found.first(), found.last()) else { continue };
+        // Four in five of the line's letters, and of those sung from the first
+        // matched to the last.
+        if found.len() * 5 < ours.len() * 4 || found.len() * 5 < (tail - head + 1) * 4 {
+            continue;
+        }
+        let chars: Vec<char> = line.text.chars().collect();
+        let mut timed = Vec::new();
+        let mut last = None;
+        // The place after the letter matched before.
+        let mut free = 0;
+        for word in found.chunk_by(|x, y| theirs[x.1].1 == theirs[y.1].1) {
+            let k = theirs[word[0].1].1;
+            let first = ours[word[0].0].1;
+            if word.len() * 2 >= words[k].len {
+                // Back over letters nothing matched to the start of the
+                // line's word, and over the marks theirs begins with.
+                let mut at = first;
+                while at > free && chars[at - 1].is_alphanumeric() {
+                    at -= 1;
+                }
+                let lead = &words[k].lead;
+                if at >= free + lead.len() && chars[..at].ends_with(lead) {
+                    at -= lead.len();
+                }
+                timed.push(Word { at, time_s: words[k].time_s });
+                last = Some(k);
+            }
+            free = ours[word[word.len() - 1].0].1 + 1;
+        }
+        let Some(last) = last else { continue };
+        if line.set_words(timed, words[last].end_s) {
+            from = last + 1;
+        }
+    }
+}
+
+/// The best common subsequence of `ours` and `theirs`, as pairs of places:
+/// a matched letter counts three times what a skipped one of theirs, between
+/// two matches, takes away; of equal ones, the one starting nearest in time
+/// (`apart`, by the word of `theirs`), then the one ending first.
+fn align(ours: &[(char, usize)], theirs: &[(char, usize)], apart: impl Fn(usize) -> f64) -> Vec<(usize, usize)> {
+    /// One skipped letter; a time apart never adds up to it.
+    const SKIP: i64 = 10_000_000;
+    const MATCH: i64 = 3 * SKIP;
+    const STOP: u8 = 0;
+    const TAKE: u8 = 1;
+    const OURS: u8 = 2;
+    const THEIRS: u8 = 3;
+    let width = theirs.len() + 1;
+    let start: Vec<i64> = theirs.iter().map(|&(_, k)| (apart(k) * 1000.0).min((SKIP - 1) as f64) as i64).collect();
+    let mut step = vec![STOP; (ours.len() + 1) * width];
+    // A score of 0 is no alignment yet.
+    let mut above = vec![0i64; width];
+    let mut row = vec![0i64; width];
+    let mut best = (0, 0, 0);
+    for (i, &(c, _)) in ours.iter().enumerate() {
+        for (j, &(d, _)) in theirs.iter().enumerate() {
+            let mut cell = (0, STOP);
+            if c == d {
+                let score = if above[j] > 0 { above[j] + MATCH } else { MATCH - start[j] };
+                cell = (score, TAKE);
+                if score > best.0 || score == best.0 && j < best.2 {
+                    best = (score, i, j);
+                }
+            }
+            if above[j + 1] > cell.0 {
+                cell = (above[j + 1], OURS);
+            }
+            if row[j] - SKIP > cell.0 {
+                cell = (row[j] - SKIP, THEIRS);
+            }
+            row[j + 1] = cell.0;
+            step[(i + 1) * width + j + 1] = cell.1;
+        }
+        std::mem::swap(&mut above, &mut row);
+    }
+    let mut out = Vec::new();
+    if best.0 == 0 {
+        return out;
+    }
+    let (mut i, mut j) = (best.1 + 1, best.2 + 1);
+    loop {
+        match step[i * width + j] {
+            TAKE => {
+                out.push((i - 1, j - 1));
+                i -= 1;
+                j -= 1;
+            }
+            OURS => i -= 1,
+            THEIRS => j -= 1,
+            _ => break,
+        }
+    }
+    out.reverse();
+    out
 }
 
 /// The lines looked at for one line, the nearest in time.
@@ -717,6 +938,126 @@ lines:
         // Order is kept on both sides.
         assert_eq!(pair(&[("a", 1.0), ("b", 1.2)], &[("b", 1.0), ("a", 1.2)], 1.0).len(), 1);
         assert_eq!(pair(&[("", 1.0), ("a", 1.0)], &[("", 1.0), ("a", 1.0)], 1.0), vec![(1, 1)]);
+    }
+
+    /// A file line of these words.
+    fn sung(words: &[(&str, f64)]) -> FileLine {
+        let text = words.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
+        let start_s = words[0].1;
+        FileLine { text, start_s, end_s: Some(words[words.len() - 1].1 + 0.5), words: words.iter().map(|&(t, s)| (t.to_string(), s)).collect() }
+    }
+
+    fn times(l: &Lyrics, i: usize) -> Vec<(usize, f64)> {
+        l.lines[i].words.iter().map(|w| (w.at, w.time_s)).collect()
+    }
+
+    fn taken(src: &str, file: &[FileLine]) -> Lyrics {
+        let before = parse_lrc(src);
+        let mut l = before.clone();
+        attach(&mut l, file);
+        // Text and line times stay.
+        assert!(before.lines.len() == l.lines.len() && before.lines.iter().zip(&l.lines).all(|(a, b)| a.text == b.text && a.time_s == b.time_s));
+        l
+    }
+
+    #[test]
+    fn lines_cut_otherwise_get_their_words_by_letters() {
+        // One file line, two of ours.
+        let file = [sung(&[("small", 10.0), ("green", 10.5), ("lamp", 12.0), ("glows", 12.5)])];
+        let l = taken("[00:10.00]Small green\n[00:12.00]lamp glows\n", &file);
+        assert_eq!(times(&l, 0), [(0, 10.0), (6, 10.5)]);
+        assert_eq!(times(&l, 1), [(0, 12.0), (5, 12.5)]);
+        // The file line ends with its last word, so only the second line's end is known.
+        assert_eq!((l.lines[0].sung_end_s, l.lines[1].sung_end_s), (None, Some(13.0)));
+        // Two file lines, one of ours.
+        let file = [sung(&[("small", 10.0), ("green", 10.5)]), sung(&[("lamp", 12.0), ("glows", 12.5)])];
+        let l = taken("[00:10.00]small green, (lamp) glows\n", &file);
+        assert_eq!(times(&l, 0), [(0, 10.0), (6, 10.5), (14, 12.0), (20, 12.5)]);
+        assert_eq!(l.lines[0].sung_end_s, Some(13.0));
+    }
+
+    #[test]
+    fn words_spelled_otherwise_get_their_times() {
+        // Written apart here and together there, and the other way round.
+        let l = taken("[00:10.00]ku tanam padi\n", &[sung(&[("kutanam", 10.0), ("padi", 11.0)])]);
+        assert_eq!(times(&l, 0), [(0, 10.0), (9, 11.0)]);
+        let l = taken("[00:10.00]kutanam padi\n", &[sung(&[("ku", 10.0), ("tanam", 10.4), ("padi", 11.0)])]);
+        assert_eq!(times(&l, 0), [(0, 10.0), (2, 10.4), (8, 11.0)]);
+        // A letter left out at a word's start: its time is the word's.
+        let l = taken("[00:10.00]blue sttone river\n", &[sung(&[("blue", 10.0), ("tone", 11.0), ("river", 12.0)])]);
+        assert_eq!(times(&l, 0), [(0, 10.0), (5, 11.0), (12, 12.0)]);
+        // A word of theirs that ours lacks is passed over.
+        let l = taken("[00:10.00]seven paper lanterns\n", &[sung(&[("seven", 10.0), ("oh", 10.5), ("paper", 11.0), ("lanterns", 12.0)])]);
+        assert_eq!(times(&l, 0), [(0, 10.0), (6, 11.0), (12, 12.0)]);
+        // Japanese, a word to a character or two.
+        let l = taken("[00:10.00]青い空\n[00:11.00]白\n", &[sung(&[("青", 10.0), ("い", 10.3), ("空", 10.6), ("白", 11.0)])]);
+        assert_eq!(times(&l, 0), [(0, 10.0), (1, 10.3), (2, 10.6)]);
+        // Too short to trust.
+        assert!(l.lines[1].words.iter().all(|w| w.time_s == 11.0));
+    }
+
+    #[test]
+    fn repeats_take_the_words_of_their_own_time() {
+        let la: Vec<(&str, f64)> = (0..8).map(|i| ("la", 10.0 + f64::from(i))).collect();
+        let l = taken("[00:12.00]la la\n[00:14.00]la la\n", &[sung(&la)]);
+        assert_eq!(times(&l, 0), [(0, 12.0), (3, 13.0)]);
+        assert_eq!(times(&l, 1), [(0, 14.0), (3, 15.0)]);
+        // A word goes to one line.
+        let l = taken("[00:10.00]one tin\n[00:10.50]one tin\n", &[sung(&[("one", 10.0), ("tin", 10.4)])]);
+        assert_eq!(times(&l, 0), [(0, 10.0), (4, 10.4)]);
+        assert!(l.lines[1].words.is_empty());
+    }
+
+    #[test]
+    fn different_words_are_not_taken() {
+        let none = |src: &str, file: &[FileLine]| assert!(taken(src, file).lines.iter().all(|x| x.words.is_empty()), "{src}");
+        // Under four in five of ours, then of theirs.
+        none("[00:10.00]small green lamp\n", &[sung(&[("small", 10.0), ("brown", 10.5), ("door", 11.0)])]);
+        none("[00:10.00]red sun\n", &[sung(&[("red", 10.0), ("balloon", 10.4), ("sun", 11.0)])]);
+        // Under three letters, and out of the line's time.
+        none("[00:10.00]go\n", &[sung(&[("g", 10.0), ("o", 10.1)])]);
+        none("[00:10.00]far shore\n", &[sung(&[("far", 40.0), ("shore", 41.0)])]);
+        // The first word starts too long after the line.
+        none("[00:10.00]far shore\n", &[sung(&[("far", 12.0), ("shore", 13.0)])]);
+        // Words a paired line has are its own.
+        let file = [sung(&[("far", 10.0), ("shore", 10.2)])];
+        let l = taken("[00:10.00]far shore\n[00:10.40]far, shore\n", &file);
+        assert_eq!(l.lines.iter().filter(|x| !x.words.is_empty()).count(), 1);
+    }
+
+    #[test]
+    fn hostile_words_don_t_panic_or_take_long() {
+        let odd = [
+            sung(&[("İǅ", f64::MAX), ("ﬁ…", 0.0), ("", 1.0), ("  ", 2.0), ("é𝔘𝔫𝔦", -5.0), ("x", f64::NAN), ("青", f64::INFINITY)]),
+            FileLine { text: String::new(), start_s: 9.0, end_s: Some(-1.0), words: vec![("abc".into(), 10.0), ("abc".into(), 3.0), ("abc".into(), 10.0)] },
+        ];
+        taken("[00:10.00]İǅ ﬁ abc 青\n[00:10.00]abc abc\n[00:01.00]é𝔘𝔫𝔦 abc\n[600:00.00]abcabc\n", &odd);
+        taken("[offset:-600000]\n[00:00.00]abc abc abc\n", &odd);
+        // The most lines, long ones, and as many words as fit, all at once.
+        let src = format!("[00:10.00]{}\n", "ab".repeat(250)).repeat(5_000);
+        let mut l = parse_lrc(&src);
+        let file: Vec<FileLine> = (0..80).map(|_| FileLine { text: String::new(), start_s: 10.0, end_s: None, words: vec![("ba".into(), 10.0); 500] }).collect();
+        let began = std::time::Instant::now();
+        attach(&mut l, &file);
+        let took = began.elapsed();
+        assert!(took.as_millis() < if cfg!(debug_assertions) { 5_000 } else { 200 }, "{took:?}");
+        // Lines as long as are looked through, none matching: the song's share
+        // of the work runs out.
+        let mut l = parse_lrc(&src);
+        let file = [FileLine { text: String::new(), start_s: 10.0, end_s: None, words: vec![("zz".into(), 10.0); 250] }];
+        let began = std::time::Instant::now();
+        attach(&mut l, &file);
+        let took = began.elapsed();
+        assert!(took.as_millis() < if cfg!(debug_assertions) { 5_000 } else { 200 }, "{took:?}");
+        // And short ones, each with words of its own.
+        let src: String = (0..5_000).map(|i| format!("[{:02}:{:02}.00]abc def ghi\n", i / 60, i % 60)).collect();
+        let mut l = parse_lrc(&src);
+        let file: Vec<FileLine> = (0..5_000).map(|i| sung(&[("abcdef", f64::from(i)), ("ghij", f64::from(i) + 0.5)])).collect();
+        let began = std::time::Instant::now();
+        attach(&mut l, &file);
+        let took = began.elapsed();
+        assert!(took.as_millis() < if cfg!(debug_assertions) { 5_000 } else { 200 }, "{took:?}");
+        assert!(l.lines.iter().filter(|x| !x.words.is_empty()).count() > 4_900);
     }
 
     #[test]

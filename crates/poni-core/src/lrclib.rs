@@ -5,7 +5,7 @@
 //! crate; this module only builds URLs, cleans up messy media metadata and
 //! picks the best record.
 
-use crate::lrc::{has_offset, parse_lrc, to_lrc, Lyrics};
+use crate::lrc::{has_offset, parse_lrc, to_lrc, Lyrics, Word};
 use crate::lyricsfile;
 use crate::urlenc::with_query;
 use serde::{Deserialize, Serialize};
@@ -279,6 +279,12 @@ pub fn borrow_words(shown: &mut LrclibRecord, other: &LrclibRecord) -> bool {
             continue;
         }
         let shift = l.lines[i].time_s - theirs.time_s;
+        // The same writing: the same places.
+        if theirs.text == l.lines[i].text {
+            let words = theirs.words.iter().map(|w| Word { at: w.at, time_s: (w.time_s + shift).max(0.0) }).collect();
+            took |= l.lines[i].set_words(words, theirs.sung_end_s.map(|e| e + shift));
+            continue;
+        }
         // Their words, found again in the shown line's own writing.
         let chars: Vec<char> = theirs.text.chars().collect();
         let ends = theirs.words.iter().skip(1).map(|w| w.at).chain([chars.len()]);
@@ -1186,6 +1192,24 @@ mod word_tests {
         let file = FILE.replace("start_ms: 11000", "start_ms: 31000");
         let r = parse_get(&reply(file.into())).unwrap();
         assert!(!r.synced_lyrics.as_deref().unwrap().contains("<00:31.000>boats"), "{:?}", r.synced_lyrics);
+    }
+
+    #[test]
+    fn words_found_by_letters_are_borrowed_too() {
+        // The copy's lines cut otherwise than the file's, the first word of
+        // one written apart, and a word it begins with said once before.
+        let synced = "[00:10.00]pa per boats grey\n[00:30.00]water far\n[00:40.00]shore\n[00:50.00]home again\n";
+        let donor = parse_get(&serde_json::json!({ "id": 1, "trackName": "Paper Boats", "artistName": "The Lanterns", "duration": 201.0, "syncedLyrics": synced,
+            "lyricsfile": "lines:\n- text: paper boats\n  start_ms: 10000\n  words:\n  - text: 'paper '\n    start_ms: 10100\n  - text: boats\n    start_ms: 11000\n\
+- text: grey water\n  start_ms: 12000\n  words:\n  - text: 'grey '\n    start_ms: 12000\n  - text: water\n    start_ms: 30000\n\
+- text: far shore\n  start_ms: 31000\n  words:\n  - text: 'far '\n    start_ms: 31000\n  - text: shore\n    start_ms: 40000\n\
+- text: home again\n  start_ms: 50000\n  words:\n  - text: 'home '\n    start_ms: 50000\n  - text: again\n    start_ms: 51000\n" }).to_string()).unwrap();
+        let theirs = parse_lrc(donor.synced_lyrics.as_deref().unwrap());
+        assert!(theirs.lines.iter().all(|l| !l.words.is_empty()), "{:?}", donor.synced_lyrics);
+        assert_eq!(theirs.lines[0].words.iter().map(|w| w.at).collect::<Vec<_>>(), [0, 7, 13]);
+        let mut shown = record(synced);
+        assert!(borrow_words(&mut shown, &donor));
+        assert_eq!(parse_lrc(shown.synced_lyrics.as_deref().unwrap()), theirs);
     }
 
     #[test]

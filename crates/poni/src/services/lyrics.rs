@@ -843,10 +843,12 @@ mod pure {
         /// against the language of the song's other copies, `needs_check`;
         /// 5: words' times; 6: words paired and rounded rightly, so older
         /// ones are fetched anew, `rechecked`; 7: a hit still to be checked is
-        /// told apart from an older one's word times).
-        pub const LOOKUP: u32 = 7;
-        /// The first lookup whose words' times are right.
-        pub const WORDS: u32 = 6;
+        /// told apart from an older one's word times; 8: lines cut or spelled
+        /// otherwise get their words by their letters, so older words are
+        /// fetched anew; 9: and a hit still to be checked is told apart).
+        pub const LOOKUP: u32 = 9;
+        /// The first lookup whose words' times are as good as this one's.
+        pub const WORDS: u32 = 8;
 
         pub fn new(record: Option<LrclibRecord>, now: i64) -> Self {
             Self { v: Self::VERSION, lookup: Self::LOOKUP, fetched_at: now, record, tried: Vec::new() }
@@ -1218,9 +1220,11 @@ mod pure {
             // The check's hit of the same id has no words: they stay.
             let bare = rec(Some(SYNCED), Some(PLAIN), false);
             assert_eq!(rechecked(&timed, None, &[bare], &q, entry.old_words()), Some(timed.clone()));
-            // Only words from before lookup 6 are dropped.
+            // Only words from before lookup 8 are dropped.
             let at = |lookup| CacheEntry { lookup, ..CacheEntry::new(Some(timed.clone()), now) };
-            assert!(at(5).old_words() && !at(6).old_words() && !at(7).old_words());
+            assert!(at(7).old_words() && !at(8).old_words() && !at(9).old_words());
+            // Words from lookup 7 are still shown, then fetched anew.
+            assert!(is_fresh(&at(7), now) && needs_check(&at(7), now));
         }
 
         #[test]
