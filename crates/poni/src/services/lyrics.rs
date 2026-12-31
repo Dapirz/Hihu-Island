@@ -25,9 +25,17 @@
 //! found is in Latin letters but most copies of the song aren't, one of those
 //! is taken. A search's own hits are checked as they come. An answer from
 //! `/api/get` is shown at once and then checked with one search
-//! (`Worker::check_original`), once per song: the cache marks it unchecked
+//! (`Worker::check_again`), once per song: the cache marks it unchecked
 //! until that search worked. Cached synced hits from before the check are
-//! checked the same way. "Wrong lyrics?" picks are never touched.
+//! checked the same way. "Wrong lyrics?" picks are never swapped for it.
+//!
+//! Word times (LRCLIB's `lyricsfile`, kept as enhanced LRC in the record):
+//! a synced hit without them takes them from another copy of the same lines
+//! (`lrclib::borrow_words`), from a search's own hits as they come, else in
+//! that same check, which asks `/api/get/<id>` when the search doesn't list
+//! the copy shown. The shown text and line times never change for it. A song
+//! still without them is checked again after 30 days. Word times cached from
+//! before lookup 6 are dropped in that check and taken anew.
 //!
 //! Synced lyrics whose recording is much longer or shorter than what plays
 //! (a music video's intro, a radio edit) are shown unsynced.
@@ -47,7 +55,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use pure::{duration_secs, is_fresh, lyrics_for, needs_check, prune_victims, retry_delay, usable, CacheEntry};
+use pure::{borrow_from, duration_secs, is_fresh, lyrics_for, needs_check, prune_victims, rechecked, retry_delay, usable, CacheEntry};
 
 // LRCLIB asks apps to say who they are.
 const USER_AGENT: &str = concat!("HihuIsland/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Dapirz/Hihu-Island)");
@@ -217,11 +225,17 @@ enum Fetched {
     Missing,
 }
 
-/// A record shown, to be held against the other copies' language.
+/// A record shown, to be held against the other copies' language and asked
+/// for its words' times.
 struct Check {
     path: PathBuf,
     query: TrackQuery,
     record: LrclibRecord,
+    /// The copies turned down ("Wrong lyrics?"): a pick keeps its copy.
+    tried: Vec<i64>,
+    /// `record` is from the cache of a lookup that got some word times wrong
+    /// ([`CacheEntry::old_words`]).
+    old_words: bool,
 }
 
 fn worker_main(shared: Arc<Shared>, sink: EventSink) {
@@ -247,7 +261,7 @@ struct Worker {
     blocked_until: Option<Instant>,
     /// Cache writes since the last prune.
     writes: u32,
-    /// The language check still owed once the lyrics are delivered.
+    /// The check still owed once the lyrics are delivered.
     check: Option<Check>,
 }
 
@@ -304,9 +318,9 @@ impl Worker {
             }
         }
         if let Some(check) = self.check.take() {
-            // A failure says nothing: the lyrics stay, and the cache still
-            // says they are unchecked.
-            let _ = self.check_original(&job, check);
+            // A failure says nothing: the lyrics stay, and the check is
+            // still owed.
+            let _ = self.check_again(&job, check);
         }
     }
 
@@ -320,28 +334,52 @@ impl Worker {
         self.deliver(job, result);
     }
 
-    /// The lyrics are on screen: one search, and the song's own language
-    /// instead if most copies have it (`lrclib::original`). A request queued
-    /// meanwhile goes first; the song is then checked when next asked for.
-    fn check_original(&mut self, job: &Job, check: Check) -> Result<(), Halt> {
+    /// The lyrics are on screen: one search, the song's own language instead
+    /// if most copies have it (`lrclib::original`), and word times if the
+    /// copy kept has none. A request queued meanwhile goes first; the song is
+    /// then checked when next asked for.
+    fn check_again(&mut self, job: &Job, check: Check) -> Result<(), Halt> {
         if self.shared.lock().pending.is_some() {
             return Ok(());
         }
-        let Check { path, query, record } = check;
+        let Check { path, query, record, tried, old_words } = check;
         let mut server_failed = None;
         let hits = self.search_all(job, &query, &mut server_failed)?;
-        // "Wrong lyrics?" asked while searching: that pick decides.
-        if server_failed.is_some() || self.shared.lock().pending.as_ref().is_some_and(|j| j.other) {
+        // "Wrong lyrics?" asked while asking: that pick decides.
+        let overtaken = |w: &Self| w.shared.lock().pending.as_ref().is_some_and(|j| j.other);
+        if server_failed.is_some() || overtaken(self) {
             return Ok(());
         }
-        let found = lrclib::original(&hits, &query, &record).cloned();
+        let found = lrclib::original(&hits, &query, &record).filter(|_| tried.is_empty()).cloned();
         if let Some(r) = &found {
             crate::pinfo!("lyrics {}: copy {} in the song's own language instead of {}", lrclib::cache_key(&query), r.id, record.id);
         }
-        let keep = found.clone().unwrap_or(record);
-        self.store(&path, &CacheEntry::new(Some(keep), crate::clock::unix_now()));
-        if let Some(r) = found {
-            self.send(job, to_result(Some(&r), job, SOURCE));
+        // Old words that can't be dropped: nothing stored, still owed.
+        let Some(mut keep) = rechecked(&record, found, &hits, &query, old_words) else { return Ok(()) };
+        // The search doesn't list the copy kept: it may have words by now.
+        if !keep.has_words() && keep.id != 0 && !hits.iter().any(|r| r.id == keep.id) {
+            let resp = self.call(job, &lrclib::id_url(keep.id))?;
+            match resp.status {
+                200 => match lrclib::parse_get(&resp.body) {
+                    Ok(own) => {
+                        lrclib::borrow_words(&mut keep, &own);
+                    }
+                    Err(e) => return Err(self.bad_reply(job, "/api/get/<id>", &e)),
+                },
+                400 | 404 => {}
+                s => return Err(self.http_error(job, s)),
+            }
+            if overtaken(self) {
+                return Ok(());
+            }
+        }
+        let changed = keep != record;
+        if changed && keep.has_words() {
+            crate::pinfo!("lyrics {}: words timed", lrclib::cache_key(&query));
+        }
+        self.store(&path, &CacheEntry { tried, ..CacheEntry::new(Some(keep.clone()), crate::clock::unix_now()) });
+        if changed {
+            self.send(job, to_result(Some(&keep), job, SOURCE));
         }
         Ok(())
     }
@@ -373,37 +411,32 @@ impl Worker {
         let (path, cached) = read_cache_for(&self.cache_dir, q);
         if let Some(entry) = &cached {
             if is_fresh(entry, crate::clock::unix_now()) {
-                if let Some(record) = entry.record.as_ref().filter(|_| needs_check(entry)) {
-                    self.check = Some(Check { path: path.clone(), query: q.clone(), record: record.clone() });
+                if let Some(record) = entry.record.as_ref().filter(|_| needs_check(entry, crate::clock::unix_now())) {
+                    let old_words = entry.old_words();
+                    self.check = Some(Check { path: path.clone(), query: q.clone(), record: record.clone(), tried: entry.tried.clone(), old_words });
                 }
                 return Ok(to_result(entry.record.as_ref(), job, SOURCE));
             }
         }
         let tried = cached.as_ref().map(|e| e.tried.clone()).unwrap_or_default();
-        // A song with a "Wrong lyrics?" pick is left as picked.
         match self.fetch(job, q, tried.is_empty()) {
-            // The copy found is one turned down with "Wrong lyrics?": keep
-            // the one picked instead.
-            Ok(Fetched::Found { record, .. }) if tried.contains(&record.id) && cached.as_ref().is_some_and(|e| e.record.is_some()) => {
-                let kept = cached.and_then(|e| e.record).unwrap_or(record);
-                self.store(&path, &CacheEntry { tried, ..CacheEntry::new(Some(kept.clone()), crate::clock::unix_now()) });
-                Ok(to_result(Some(&kept), job, SOURCE))
-            }
             Ok(Fetched::Found { record, unchecked }) => {
                 crate::pinfo!(
                     "lyrics {key}: {}",
                     if record.instrumental {
                         "instrumental"
+                    } else if record.has_words() {
+                        "synced, words timed"
                     } else if record.has_synced() {
-                        "synced"
+                        "synced, lines only"
                     } else {
                         "plain"
                     }
                 );
                 let now = crate::clock::unix_now();
                 if unchecked {
-                    self.store(&path, &CacheEntry::unchecked(record.clone(), now));
-                    self.check = Some(Check { path, query: q.clone(), record: record.clone() });
+                    self.store(&path, &CacheEntry { tried: tried.clone(), ..CacheEntry::unchecked(record.clone(), now) });
+                    self.check = Some(Check { path, query: q.clone(), record: record.clone(), tried, old_words: false });
                 } else {
                     self.store(&path, &CacheEntry { tried, ..CacheEntry::new(Some(record.clone()), now) });
                 }
@@ -448,7 +481,8 @@ impl Worker {
         match lrclib::next_copy(&ranked, current, &tried) {
             Some((record, tried)) => {
                 crate::pinfo!("lyrics {key}: copy {} instead of {current} ({} turned down)", record.id, tried.len());
-                let record = record.clone();
+                let mut record = record.clone();
+                borrow_from(&mut record, &found, &q);
                 self.store(&path, &CacheEntry { tried, ..CacheEntry::new(Some(record.clone()), crate::clock::unix_now()) });
                 Ok(to_result(Some(&record), job, SOURCE))
             }
@@ -489,7 +523,7 @@ impl Worker {
                 match resp.status {
                     200 => match lrclib::parse_get(&resp.body) {
                         Ok(record) if complete(&record) => {
-                            let unchecked = language && !record.instrumental && !record.foreign_script();
+                            let unchecked = !record.instrumental && (language && !record.foreign_script() || !record.has_words());
                             return Ok(Fetched::Found { record, unchecked });
                         }
                         Ok(record) if usable(&record) => {
@@ -529,7 +563,8 @@ impl Worker {
             }
             // The best usable match, in the song's own language.
             if let Some(best) = lrclib::best_match(&hits, sq).filter(|r| usable(r)) {
-                let record = lrclib::original(&hits, sq, best).filter(|_| language).unwrap_or(best).clone();
+                let mut record = lrclib::original(&hits, sq, best).filter(|_| language).unwrap_or(best).clone();
+                borrow_from(&mut record, &hits, sq);
                 if complete(&record) {
                     return Ok(Fetched::Found { record, unchecked: false });
                 }
@@ -768,7 +803,7 @@ fn prune_cache(dir: &Path) {
 /// OS-free helpers (unit-tested on any host).
 mod pure {
     use poni_core::lrc::{parse_lrc, LyricLine, Lyrics};
-    use poni_core::lrclib::{timing_fits, LrclibRecord, MIN_LINES};
+    use poni_core::lrclib::{self, timing_fits, LrclibRecord, TrackQuery, MIN_LINES};
     use serde::{Deserialize, Serialize};
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
@@ -805,8 +840,13 @@ mod pure {
         /// (2: subtitle tags and "Song - Artist" video titles), so misses
         /// from an older lookup are asked again instead of kept for 3 days
         /// (3: lines squeezed into the song's start; 4: a synced hit is held
-        /// against the language of the song's other copies, `needs_check`).
-        pub const LOOKUP: u32 = 4;
+        /// against the language of the song's other copies, `needs_check`;
+        /// 5: words' times; 6: words paired and rounded rightly, so older
+        /// ones are fetched anew, `rechecked`; 7: a hit still to be checked is
+        /// told apart from an older one's word times).
+        pub const LOOKUP: u32 = 7;
+        /// The first lookup whose words' times are right.
+        pub const WORDS: u32 = 6;
 
         pub fn new(record: Option<LrclibRecord>, now: i64) -> Self {
             Self { v: Self::VERSION, lookup: Self::LOOKUP, fetched_at: now, record, tried: Vec::new() }
@@ -818,14 +858,25 @@ mod pure {
         pub fn unchecked(record: LrclibRecord, now: i64) -> Self {
             Self { lookup: Self::LOOKUP - 1, ..Self::new(Some(record), now) }
         }
+
+        /// Whether the record's word times are from a lookup that got some
+        /// wrong.
+        pub fn old_words(&self) -> bool {
+            self.lookup < Self::WORDS
+        }
     }
+
+    // An unchecked hit (`LOOKUP - 1`) mustn't read as having old words.
+    const _: () = assert!(CacheEntry::WORDS < CacheEntry::LOOKUP);
 
     /// Whether `e` can be used without asking LRCLIB again.
     pub fn is_fresh(e: &CacheEntry, now: i64) -> bool {
         if let Some(r) = &e.record {
-            // Synced lyrics and instrumental flags don't go stale, but for
-            // lines squeezed into the song's start (looked up before that
-            // was checked) another copy may be found now.
+            // A "Wrong lyrics?" pick is never replaced by a lookup.
+            if !e.tried.is_empty() {
+                return true;
+            }
+            // Synced lyrics and instrumental flags don't go stale.
             // Lines squeezed into the song's start, from a lookup that didn't
             // check for that: look again now.
             if r.squeezed() && e.lookup < CacheEntry::LOOKUP {
@@ -847,13 +898,50 @@ mod pure {
         age < ttl
     }
 
-    /// Whether a cached hit that is shown as it is still owes the language
-    /// check: synced, in Latin letters, from before the check (or one that
-    /// didn't get through), and not a "Wrong lyrics?" pick.
-    pub fn needs_check(e: &CacheEntry) -> bool {
-        e.lookup < CacheEntry::LOOKUP
-            && e.tried.is_empty()
-            && e.record.as_ref().is_some_and(|r| r.has_synced() && !r.instrumental && !r.foreign_script())
+    /// Whether a cached hit that is shown as it is still owes the background
+    /// check: synced, and from before the check (or one that didn't get
+    /// through), or without word times for [`PLAIN_TTL_S`].
+    pub fn needs_check(e: &CacheEntry, now: i64) -> bool {
+        e.record.as_ref().is_some_and(|r| {
+            r.has_synced() && !r.instrumental && (e.lookup < CacheEntry::LOOKUP || now - e.fetched_at > PLAIN_TTL_S && !r.has_words())
+        })
+    }
+
+    /// Give a synced record without word times those of the copies in `hits`:
+    /// its own first, then the best.
+    pub fn borrow_from(record: &mut LrclibRecord, hits: &[LrclibRecord], q: &TrackQuery) {
+        if record.instrumental || !record.has_synced() {
+            return;
+        }
+        let id = record.id;
+        let own = hits.iter().filter(|r| id != 0 && r.id == id);
+        for other in own.chain(lrclib::ranked(hits, q)) {
+            if record.has_words() {
+                break;
+            }
+            lrclib::borrow_words(record, other);
+        }
+    }
+
+    /// What the check keeps: the copy `found` to take its place, else the one
+    /// shown, with words borrowed from the search's `hits` if it has none.
+    /// `old_words`: the shown one's are an older lookup's, so they go first;
+    /// `None` when they can't (times no rewrite reads back).
+    pub fn rechecked(record: &LrclibRecord, found: Option<LrclibRecord>, hits: &[LrclibRecord], q: &TrackQuery, old_words: bool) -> Option<LrclibRecord> {
+        let mut keep = match found {
+            Some(found) => found,
+            None => {
+                let mut shown = record.clone();
+                if old_words && !shown.drop_words() {
+                    return None;
+                }
+                shown
+            }
+        };
+        if !keep.has_words() {
+            borrow_from(&mut keep, hits, q);
+        }
+        Some(keep)
     }
 
     /// Whether a record answers the lookup (lyrics or a definite "instrumental").
@@ -899,7 +987,7 @@ mod pure {
                 return Some(plain);
             }
         }
-        let lines = l.lines.into_iter().map(|x| LyricLine { time_s: 0.0, text: x.text }).collect();
+        let lines = l.lines.into_iter().map(|x| LyricLine::new(0.0, x.text)).collect();
         Some(trim_blank_edges(Lyrics { lines, synced: false }))
     }
 
@@ -956,6 +1044,7 @@ mod pure {
                 instrumental,
                 plain_lyrics: plain.map(Into::into),
                 synced_lyrics: synced.map(Into::into),
+                lyricsfile: None,
             }
         }
 
@@ -1053,24 +1142,116 @@ mod pure {
             assert!(is_fresh(&old_synced, now));
         }
 
+        const WORDS: &str = "[00:01.000]<00:01.000>first <00:02.000>row\n[01:04.500]<01:04.500>second <01:05.000>row\n[02:08.000]third row\n[02:52.000]<02:52.000>fourth row\n";
+
         #[test]
-        fn old_or_unchecked_latin_hits_are_checked_once() {
+        fn a_picked_copy_is_never_looked_up_again() {
             let now = 1_800_000_000;
+            let day = 24 * 3600;
+            let squeezed = "[00:01.00]one\n[00:02.00]two\n[00:03.00]three\n[00:04.00]four\n";
+            for record in [rec(Some(squeezed), Some(PLAIN), false), rec(None, Some(PLAIN), false)] {
+                let old = CacheEntry { lookup: 0, ..CacheEntry::new(Some(record), now - 900 * day) };
+                assert!(!is_fresh(&old, now));
+                assert!(is_fresh(&CacheEntry { tried: vec![7], ..old }, now));
+            }
+        }
+
+        #[test]
+        fn old_unchecked_or_wordless_hits_are_checked() {
+            let now = 1_800_000_000;
+            let day = 24 * 3600;
             let hit = || Some(rec(Some(SYNCED), Some(PLAIN), false));
-            let old = |record| CacheEntry { lookup: 3, ..CacheEntry::new(record, now - 3600) };
+            let old = |record| CacheEntry { lookup: 4, ..CacheEntry::new(record, now - 3600) };
             // Shown at once, and checked.
             assert!(is_fresh(&old(hit()), now));
-            assert!(needs_check(&old(hit())));
-            assert!(needs_check(&CacheEntry::unchecked(rec(Some(SYNCED), None, false), now)));
+            assert!(needs_check(&old(hit()), now));
+            assert!(needs_check(&CacheEntry::unchecked(rec(Some(SYNCED), None, false), now), now));
             assert!(is_fresh(&CacheEntry::unchecked(rec(Some(SYNCED), None, false), now), now));
-            // Checked, picked by hand, instrumental, plain, a miss or in its
-            // own script already: left alone.
-            assert!(!needs_check(&CacheEntry::new(hit(), now)));
-            assert!(!needs_check(&CacheEntry { tried: vec![7], ..old(hit()) }));
-            assert!(!needs_check(&old(Some(rec(None, None, true)))));
-            assert!(!needs_check(&old(Some(rec(None, Some(PLAIN), false)))));
-            assert!(!needs_check(&old(None)));
-            assert!(!needs_check(&old(Some(rec(Some("[00:01.00]첫 번째 줄\n"), None, false)))));
+            // A pick and a song in its own script too, for their words.
+            assert!(needs_check(&CacheEntry { tried: vec![7], ..old(hit()) }, now));
+            assert!(needs_check(&old(Some(rec(Some("[00:01.00]첫 번째 줄\n"), None, false))), now));
+            // Instrumental, plain or a miss: nothing to check.
+            assert!(!needs_check(&old(Some(rec(None, None, true))), now));
+            assert!(!needs_check(&old(Some(rec(None, Some(PLAIN), false))), now));
+            assert!(!needs_check(&old(None), now));
+            // Checked: again only without words, and only after 30 days.
+            assert!(!needs_check(&CacheEntry::new(hit(), now - 29 * day), now));
+            assert!(needs_check(&CacheEntry::new(hit(), now - 31 * day), now));
+            assert!(needs_check(&CacheEntry { tried: vec![7], ..CacheEntry::new(hit(), now - 31 * day) }, now));
+            assert!(!needs_check(&CacheEntry::new(Some(rec(Some(WORDS), None, false)), now - 900 * day), now));
+        }
+
+        #[test]
+        fn words_come_from_the_hits_and_the_text_stays() {
+            let q = TrackQuery { title: "Paper Boats".into(), artist: "The Lanterns".into(), album: String::new(), duration_s: 201 };
+            let bare = rec(Some(SYNCED), Some(PLAIN), false);
+            let timed = LrclibRecord { id: 2, ..rec(Some(WORDS), Some(PLAIN), false) };
+            let mut shown = bare.clone();
+            borrow_from(&mut shown, std::slice::from_ref(&bare), &q);
+            assert_eq!(shown, bare);
+            borrow_from(&mut shown, &[bare.clone(), timed], &q);
+            assert!(shown.has_words() && shown.id == 1);
+            let words = |l: &Lyrics| l.lines.iter().map(|x| x.words.len()).collect::<Vec<_>>();
+            let l = lyrics_from_record(&shown).unwrap();
+            assert_eq!(words(&l), [2, 2, 0, 1]);
+            assert!(l.lines.iter().zip(&parse_lrc(SYNCED).lines).all(|(a, b)| a.text == b.text && a.time_s == b.time_s));
+        }
+
+        #[test]
+        fn words_from_an_older_lookup_are_fetched_anew() {
+            let now = 1_800_000_000;
+            // Words timed wrongly by an older lookup: still checked.
+            let cached = |lookup| CacheEntry { lookup, ..CacheEntry::new(Some(rec(Some(WORDS), Some(PLAIN), false)), now - 3600) };
+            assert!(is_fresh(&cached(5), now) && needs_check(&cached(5), now));
+            assert!(!needs_check(&cached(CacheEntry::LOOKUP), now));
+        }
+
+        #[test]
+        fn an_unchecked_hit_keeps_its_word_times() {
+            let now = 1_800_000_000;
+            let q = TrackQuery { title: "Paper Boats".into(), artist: "The Lanterns".into(), album: String::new(), duration_s: 201 };
+            let timed = rec(Some(WORDS), Some(PLAIN), false);
+            // Fetched just now, and the check after it didn't get through.
+            let entry = CacheEntry::unchecked(timed.clone(), now);
+            assert!(needs_check(&entry, now));
+            assert!(!entry.old_words(), "its words are this build's own");
+            // The check's hit of the same id has no words: they stay.
+            let bare = rec(Some(SYNCED), Some(PLAIN), false);
+            assert_eq!(rechecked(&timed, None, &[bare], &q, entry.old_words()), Some(timed.clone()));
+            // Only words from before lookup 6 are dropped.
+            let at = |lookup| CacheEntry { lookup, ..CacheEntry::new(Some(timed.clone()), now) };
+            assert!(at(5).old_words() && !at(6).old_words() && !at(7).old_words());
+        }
+
+        #[test]
+        fn old_words_are_replaced_and_nothing_else() {
+            let q = TrackQuery { title: "Paper Boats".into(), artist: "The Lanterns".into(), album: String::new(), duration_s: 201 };
+            let right = rec(Some(WORDS), Some(PLAIN), false);
+            // The same words, each timed half a second late.
+            let wrong = rec(Some(&WORDS.replace(".000>", ".500>")), Some(PLAIN), false);
+            assert!(wrong.has_words() && wrong.synced_lyrics != right.synced_lyrics);
+            let check = |record, found, hits, old| rechecked(record, found, hits, &q, old).unwrap();
+            let keep = check(&wrong, None, std::slice::from_ref(&right), true);
+            assert_eq!(keep, right);
+            assert_ne!(keep, wrong);
+            // The same words again: nothing to send.
+            assert_eq!(check(&right, None, std::slice::from_ref(&right), true), right);
+            // Words this lookup wrote stay.
+            assert_eq!(check(&wrong, None, std::slice::from_ref(&right), false), wrong);
+            // No source any more: the lines without words.
+            let bare = check(&wrong, None, &[], true);
+            assert!(!bare.has_words() && bare.id == wrong.id && bare.plain_lyrics == wrong.plain_lyrics);
+            let (a, b) = (parse_lrc(bare.synced_lyrics.as_deref().unwrap()), parse_lrc(wrong.synced_lyrics.as_deref().unwrap()));
+            assert!(a.lines.len() == b.lines.len() && a.lines.iter().zip(&b.lines).all(|(a, b)| a.text == b.text && a.time_s == b.time_s && a.words.is_empty()));
+            // Without words there is nothing to drop, not a byte of it.
+            let plain = rec(Some(SYNCED), Some(PLAIN), false);
+            assert_eq!(check(&plain, None, &[], true), plain);
+            // A copy just found keeps its own.
+            assert_eq!(check(&wrong, Some(right.clone()), &[], true), right);
+            // An offset that puts the line past the last stamp there is: its
+            // old words can't be dropped, so nothing is kept as checked.
+            let stuck = rec(Some("[offset:-600000]\n[600:00.00]<600:00.00>row\n"), None, false);
+            assert_eq!(rechecked(&stuck, None, &[], &q, true), None);
         }
 
         #[test]
@@ -1082,6 +1263,8 @@ mod pure {
             // Files from before the lookup was recorded read as lookup 0.
             let miss: CacheEntry = serde_json::from_str(r#"{"v":1,"fetched_at":7,"record":null}"#).unwrap();
             assert_eq!(miss, CacheEntry { lookup: 0, ..CacheEntry::new(None, 7) });
+            let hit: CacheEntry = serde_json::from_str(r#"{"v":1,"lookup":4,"fetched_at":7,"record":{"id":3,"syncedLyrics":"[00:01.00]x"}}"#).unwrap();
+            assert_eq!(hit.record.unwrap().synced_lyrics.as_deref(), Some("[00:01.00]x"));
         }
 
         #[test]

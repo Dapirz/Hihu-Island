@@ -743,7 +743,7 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 vec![
                     switch(Key::Lyrics, "Synced lyrics", Some("Lyrics move with the song, from LRCLIB"), s.lyrics),
                     switch(Key::LyricsBrowser, "Lyrics from browsers", Some("On the closed island, for songs with synced lyrics. Videos and short clips stay compact."), s.lyrics_browser),
-                    switch(Key::Karaoke, "Karaoke", Some("The line fills with the cover's colour as it's sung. The timing within a line is a guess."), s.lyrics_karaoke),
+                    switch(Key::Karaoke, "Karaoke", Some("The line fills with the cover's colour as it's sung: word by word where LRCLIB has the times, else a guess."), s.lyrics_karaoke),
                     switch(Key::Pronunciation, "Lyrics pronunciation", Some("Romaji, pinyin and Korean under the lines"), s.lyrics_pronunciation),
                     item(Key::LyricsOffset, "Timing", Some("Shift every line earlier or later"), Ctl::Stepper(offset_text(s.lyrics_offset_ms))),
                     item(Key::LyricsSize, "Size", Some("The line on the closed island"), Ctl::Choice(names(&LYRICS_SIZE), chosen(&LYRICS_SIZE, s.lyrics_size))),

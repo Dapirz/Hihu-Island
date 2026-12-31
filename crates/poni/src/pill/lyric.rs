@@ -44,7 +44,7 @@
 use crate::pages::media::{dots_breathe, gap_dots, DOTS_W, DOT_UNLIT};
 use crate::gfx::{Canvas, TextStyle, Weight};
 use poni_core::geom::Color;
-use poni_core::karaoke;
+use poni_core::karaoke::{self, Sung};
 use crate::state::{AppState, LyricsStatus, MediaSession};
 use crate::ui::Ui;
 use poni_core::geom::{palette, Point, Rect};
@@ -55,7 +55,7 @@ use std::cell::RefCell;
 
 /// As on the Music page: a line turns current this early, so the change
 /// lands as the line starts.
-const LYRIC_LEAD_S: f64 = 0.12;
+use poni_core::karaoke::LYRIC_LEAD_S;
 /// A pause this long before the first line (the page's intro rule) gives the
 /// pill to the title, and one this long after a line (an empty line in the
 /// lyrics) to the dots, or to the title after the last line. A shorter one
@@ -313,6 +313,9 @@ struct Follow {
     generation: u32,
     /// Keeps the karaoke fill from stepping back.
     hold: karaoke::Hold,
+    /// The spot was reached by a seek: lyric time went on further than the
+    /// app clock allows.
+    jumped: bool,
 }
 
 fn line_bits(l: Option<&LyricLine>) -> u64 {
@@ -336,11 +339,13 @@ impl Follow {
             self.clock.reset();
             self.read = None;
             self.spot = None;
+            self.jumped = false;
             self.generation = self.generation.wrapping_add(1);
         }
 
         let tl = m.timeline;
         let rate = if tl.rate.is_finite() && tl.rate > 0.0 { tl.rate } else { 1.0 };
+        let before = self.read;
         // Lyric time `t` at app time `at`.
         let (at, t) = match self.read {
             // Asked again before the next frame (an event between frames): what this frame said.
@@ -357,6 +362,12 @@ impl Follow {
         let spot = steady(self.spot, spot_at(l, t)?, t);
         if self.spot != Some(spot) {
             self.spot = Some(spot);
+            // Kept with the spot: this may run between frames, before `draw`.
+            self.jumped = before.is_some_and(|(at0, t0)| {
+                // A paused song goes nowhere by itself.
+                let ran = if playing { (at - at0).max(0.0) * rate } else { 0.0 };
+                t - t0 > ran + LyricClock::JUMP_S
+            });
             self.started = at - (t - spot.start).max(0.0) / rate;
         }
         let next = spot.next.and_then(|n| l.line_index_at(n)).filter(|&i| has_text(&l.lines[i]));
@@ -380,6 +391,15 @@ fn line_text(st: &AppState, i: usize) -> Option<&str> {
 fn reading_at(st: &AppState, i: usize) -> Option<String> {
     let pieces = st.lyrics.ruby.get(i).filter(|_| st.settings.lyrics_pronunciation)?;
     romanize::reading(pieces)
+}
+
+/// How far line `i`'s reading is sung when `share` of its `text` is: timed
+/// letters carried over piece by piece, each reading in step with its own.
+fn reading_share(st: &AppState, i: usize, text: &str, reading: &str, share: Sung) -> Sung {
+    let Sung::Letters(at) = share else { return share };
+    let by_piece = st.lyrics.ruby.get(i).and_then(|p| romanize::reading_pos(p, text, at));
+    // Pieces that aren't the line's: the same share of the letters.
+    Sung::Letters(by_piece.unwrap_or_else(|| at * reading.chars().count() as f32 / text.chars().count().max(1) as f32))
 }
 
 /// Tells line `i`'s readings apart without building them: they change when
@@ -410,13 +430,26 @@ struct Shown {
     slot_w: f32,
     /// How much of it is sung (Karaoke; for dots, how far the break is), and
     /// of the one leaving.
-    share: f32,
-    leaving_share: f32,
+    share: Sung,
+    /// The same of its reading.
+    reading_share: Sung,
+    leaving_share: (Sung, Sung),
+    /// When the song was to move on from it (lyric seconds): where the next
+    /// spot starts if it simply did.
+    ends: Option<f64>,
     /// The line it replaced, with its reading (and its slot's width), rising
     /// away while this one comes in.
     leaving: Option<(String, Option<String>, f32)>,
     /// When the change began (app clock; long ago for a line that just showed).
     since: f64,
+}
+
+impl Shown {
+    /// `share` of line `i` is sung, and as much of its reading.
+    fn fill(&mut self, st: &AppState, i: usize, share: Sung) {
+        self.share = share;
+        self.reading_share = self.reading.as_deref().map_or(share, |r| reading_share(st, i, &self.text, r, share));
+    }
 }
 
 #[derive(Default)]
@@ -478,16 +511,27 @@ impl State {
             }
             old => {
                 let old = old.filter(|s| on_screen && s.generation == generation);
-                let leaving_share = old.as_ref().map_or(0.0, |s| s.share);
+                // The view moves on as the fill ends, so the last frame drawn
+                // is just short of it: a line the song moved on from leaves
+                // fully sung. One left by a seek keeps what it had.
+                let spot = self.follow.spot;
+                let leaving_share = old.as_ref().map_or_else(Default::default, |s| match spot {
+                    Some(new) if s.ends == Some(new.start) && !self.follow.jumped => (Sung::Width(1.0), Sung::Width(1.0)),
+                    _ => (s.share, s.reading_share),
+                });
+                let ends = spot.and_then(|s| s.next);
                 let leaving = old.map(|s| (s.text, s.reading, s.slot_w));
                 let since = if leaving.is_some() { now } else { f64::NEG_INFINITY };
-                Shown { line: i, text: text.to_string(), reading: reading(), sig, generation, slot_w: 0.0, share: 0.0, leaving_share, leaving, since }
+                Shown { line: i, text: text.to_string(), reading: reading(), sig, generation, slot_w: 0.0, share: Sung::default(), reading_share: Sung::default(), leaving_share, ends, leaving, since }
             }
         };
         self.shown.insert(shown)
     }
 
-    fn draw(&mut self, ui: &mut Ui, st: &AppState, area: Rect) -> Option<f32> {
+    /// A frame's state, drawing aside: puts what is current on [`State::shown`]
+    /// and says how much of it is sung (`fills`: lines fill). `None` = nothing
+    /// to show.
+    fn advance(&mut self, st: &AppState, fills: bool) -> Option<(Option<Pick>, usize, Sung)> {
         let now = st.now;
         let pick = self.follow.update(st);
         let on_screen = self.seen(now, pick.and_then(|p| p.wake));
@@ -500,20 +544,27 @@ impl State {
             self.shown = None;
             return None;
         };
-        let colour = fill_colour(st, ui.c.look().light);
         let share = match (pick, st.lyrics.lyrics.as_ref()) {
-            (Some(Pick { gap: Some((from, to)), t, .. }), _) => (((t + LYRIC_LEAD_S - from) / (to - from).max(0.05)) as f32).clamp(0.0, 1.0),
-            (Some(p), Some(l)) if colour.is_some() => {
+            (Some(Pick { gap: Some((from, to)), t, .. }), _) => Sung::Width((((t + LYRIC_LEAD_S - from) / (to - from).max(0.05)) as f32).clamp(0.0, 1.0)),
+            (Some(p), Some(l)) if fills => {
                 let t = self.follow.hold.at(u64::from(self.follow.generation) << 32 | i as u64, p.t);
-                let start = l.lines.get(i).map_or(0.0, |x| x.time_s);
-                karaoke::sung(t, start, l.lines.get(i + 1).map(|x| x.time_s), text)
+                let next = l.lines.get(i + 1).map(|x| x.time_s);
+                l.lines.get(i).map_or_else(Default::default, |line| karaoke::line(t, line, next))
             }
-            _ => 0.0,
+            _ => Sung::default(),
         };
+        self.show(now, on_screen, i, text, reading_sig(st, i), || reading_at(st, i));
+        Some((pick, i, share))
+    }
+
+    fn draw(&mut self, ui: &mut Ui, st: &AppState, area: Rect) -> Option<f32> {
+        let now = st.now;
+        let colour = fill_colour(st, ui.c.look().light);
+        let (pick, i, share) = self.advance(st, colour.is_some())?;
         // The dots breathe on the frames the bars draw, while the song plays.
         let playing = st.media.as_ref().is_some_and(|m| m.is_playing());
         let breathe = if playing && !st.power.saver { dots_breathe(now) } else { 1.0 };
-        let shown = self.show(now, on_screen, i, text, reading_sig(st, i), || reading_at(st, i));
+        let shown = self.shown.as_mut()?;
         let line_style = style(&st.settings);
         let w = match pick.filter(|p| p.gap.is_some()).and_then(|p| p.next) {
             // A break asks for the room of the line that follows it.
@@ -529,7 +580,8 @@ impl State {
         }
         let area = area.inset(-SLACK, 0.0);
         shown.slot_w = area.w;
-        shown.share = share;
+        shown.fill(st, i, share);
+        let share = (shown.share, shown.reading_share);
         // On battery saver a change is a plain swap: one frame a line, not a
         // fade's worth (the change repeats all song long).
         let k = if st.power.saver { 1.0 } else { ((now - shown.since) / FADE_S) as f32 };
@@ -544,8 +596,8 @@ impl State {
         let ((come_a, come_dy), (gone_a, gone_dy)) = fade(k);
         if let Some((old, old_reading, w)) = shown.leaving.as_ref().filter(|_| gone_a > 0.0) {
             let r = Rect::from_center(area.center(), *w, area.h).offset(0.0, gone_dy);
-            let share = shown.leaving_share;
-            ui.c.with_alpha(gone_a, |c| row(c, &line_style, old, old_reading.as_deref(), r, colour, share, 1.0));
+            let was = shown.leaving_share;
+            ui.c.with_alpha(gone_a, |c| row(c, &line_style, old, old_reading.as_deref(), r, colour, was, 1.0));
         }
         ui.c.with_alpha(come_a, |c| row(c, &line_style, &shown.text, shown.reading.as_deref(), area.offset(0.0, come_dy), colour, share, breathe));
         ui.c.set_text_snap(snap);
@@ -569,11 +621,13 @@ pub(crate) const UNSUNG: f32 = 0.6;
 
 /// What one row of the lane paints: a line and its reading, or (an empty
 /// `text`) a break's dots. `colour`: the sung colour, when lines fill;
-/// `share`: how much is sung, or how far the break is.
+/// `share`: how much of the line and of its reading is sung, or (the first,
+/// by width) how far the break is.
 #[allow(clippy::too_many_arguments)]
-fn row(c: &mut Canvas, style: &TextStyle, text: &str, reading: Option<&str>, area: Rect, colour: Option<Color>, share: f32, breathe: f32) {
+fn row(c: &mut Canvas, style: &TextStyle, text: &str, reading: Option<&str>, area: Rect, colour: Option<Color>, share: (Sung, Sung), breathe: f32) {
     if text.is_empty() {
-        dots(c, area, colour, share, breathe);
+        let (Sung::Width(far) | Sung::Letters(far)) = share.0;
+        dots(c, area, colour, far, breathe);
     } else {
         words(c, style, text, reading, area, colour.map(|x| (x, share)));
     }
@@ -597,16 +651,17 @@ fn dots(c: &mut Canvas, area: Rect, colour: Option<Color>, share: f32, breathe: 
 }
 
 /// A line centred in `area`, with its reading under it when it has one;
-/// `fill`: the sung colour and how much of them is sung (Karaoke).
-fn words(c: &mut Canvas, style: &TextStyle, text: &str, reading: Option<&str>, area: Rect, fill: Option<(Color, f32)>) {
+/// `fill`: the sung colour and how much of each is sung (Karaoke).
+fn words(c: &mut Canvas, style: &TextStyle, text: &str, reading: Option<&str>, area: Rect, fill: Option<(Color, (Sung, Sung))>) {
     let (line, under) = rows(area, reading.is_some());
-    let mut put = |text: &str, r: Rect, st: TextStyle, alpha: f32| match fill {
-        Some((sung, share)) => c.text_filled(text, r, &st.color(Color::white(UNSUNG * alpha)), sung.mul_alpha(alpha), share),
+    let mut put = |text: &str, r: Rect, st: TextStyle, alpha: f32, share: Sung| match fill {
+        Some((sung, _)) => c.text_filled(text, r, &st.color(Color::white(UNSUNG * alpha)), sung.mul_alpha(alpha), share),
         None => c.text(text, r, &st.color(palette::TEXT.mul_alpha(alpha))),
     };
-    put(text, line, style.center(), 1.0);
+    let share = fill.map_or_else(Default::default, |(_, share)| share);
+    put(text, line, style.center(), 1.0, share.0);
     if let (Some(reading), Some(under)) = (reading, under) {
-        put(reading, under, reading_style().center(), READING_ALPHA);
+        put(reading, under, reading_style().center(), READING_ALPHA, share.1);
     }
 }
 
@@ -1063,6 +1118,115 @@ mod tests {
         assert!(s.seen(100.1, Some(103.0)));
         let now = s.show(100.1, true, 2, "光を見つける", reading_sig(&read, 2), || reading_at(&read, 2));
         assert_eq!((now.reading.as_deref(), now.leaving.clone(), now.since), (Some("hikari wo mitsukeru"), None, f64::NEG_INFINITY));
+    }
+
+    /// Frames `dt` apart from `now`, the song playing from `pos`, until the
+    /// line on screen changes. Gives back how much of the old line and of its
+    /// reading was sung on the last frame, and what it leaves with. `drop`
+    /// skips the frames this long before the change at lyric time `change`.
+    fn leaves(s: &mut State, st: &mut AppState, now: &mut f64, dt: f64, drop: Option<(f64, f64)>) -> ((Sung, Sung), (Sung, Sung)) {
+        let mut last: Option<(usize, (Sung, Sung))> = None;
+        for _ in 0..2000 {
+            st.now = *now;
+            let (pick, i, share) = s.advance(st, true).unwrap();
+            let shown = s.shown.as_mut().unwrap();
+            shown.fill(st, i, share);
+            match last {
+                Some((was, sung)) if was != i => return (sung, shown.leaving_share),
+                _ => last = Some((i, (shown.share, shown.reading_share))),
+            }
+            let t = pick.unwrap().t + LYRIC_LEAD_S;
+            *now += match drop {
+                Some((change, gap)) if t + dt >= change - 0.1 && t < change => gap,
+                _ => dt,
+            };
+        }
+        panic!("the line never changed");
+    }
+
+    const FULL: (Sung, Sung) = (Sung::Width(1.0), Sung::Width(1.0));
+
+    #[test]
+    fn a_line_the_song_moved_on_from_leaves_fully_sung() {
+        // Words timed to the last moment, then lines by the guess, a pause too
+        // short to show and a break with its dots.
+        let timed = "[00:10.00]<00:10.00>paper <00:11.00>boats\n[00:12.00]<00:12.00>far <00:12.90>shore\n[00:13.00]grey water going by the landing\n[00:14.20]\n[00:15.00]home\n[00:16.00]\n[00:22.00]again\n[00:23.00]and on\n";
+        let mut ja = song_ja();
+        ja.lyrics.lyrics = Some(parse_lrc("[00:10.00]紙の舟よ\n[00:11.10]光を見つける\n[00:12.40]紙の舟よ\n"));
+        ja.lyrics.ruby = vec![pieces(&[("紙の", "kami no"), ("舟よ", "fune yo")]), pieces(&[("光を", "hikari wo"), ("見つける", "mitsukeru")]), Vec::new()];
+        for (mut st, changes) in [(song(timed), &[12.0, 13.0, 15.0, 16.0, 22.0, 23.0][..]), (ja, &[11.1, 12.4][..])] {
+            for (fps, rate) in [(15.0, 1.0), (30.0, 1.0), (60.0, 1.0), (30.0, 2.0), (60.0, 2.0)] {
+                for drop in [None, Some(0.25)] {
+                    let mut s = State::default();
+                    let mut now = 100.0;
+                    report(&mut st, now, 10.0, true);
+                    st.media.as_mut().unwrap().timeline.rate = rate;
+                    for &change in changes {
+                        let (_, left) = leaves(&mut s, &mut st, &mut now, 1.0 / fps, drop.map(|d| (change, d)));
+                        assert_eq!(left, FULL, "{fps} fps at {rate}x, dropped {drop:?}, change at {change}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_seek_leaves_the_line_as_it_was() {
+        let lrc = "[00:10.00]Paper lanterns on the line\n[00:20.00]Count the windows\n[00:30.00]Morning folds the map\n[00:40.00]Last light\n";
+        // From the second line: back to the first, on to the last.
+        for (to, i) in [(11.0, 0), (41.0, 3)] {
+            let mut st = song(lrc);
+            let mut s = State::default();
+            report(&mut st, 100.0, 21.0, true);
+            let mut was = None;
+            for k in 0..3 {
+                st.now = 100.0 + f64::from(k) * 0.016;
+                let (_, i, share) = s.advance(&st, true).unwrap();
+                let shown = s.shown.as_mut().unwrap();
+                shown.fill(&st, i, share);
+                was = Some((shown.share, shown.reading_share));
+            }
+            assert!(matches!(was, Some((Sung::Width(w), _)) if w > 0.0 && w < 1.0), "{was:?}");
+            report(&mut st, 100.05, to, true);
+            let (_, now, _) = s.advance(&st, true).unwrap();
+            assert_eq!(now, i);
+            assert_eq!(Some(s.shown.as_ref().unwrap().leaving_share), was, "seek to {to}");
+        }
+        // Into exactly the next line: past its start, and right on it.
+        for to in [35.0, 30.0] {
+            let mut st = song(lrc);
+            let mut s = State::default();
+            report(&mut st, 100.0, 21.0, true);
+            let mut was = None;
+            for k in 0..3 {
+                st.now = 100.0 + f64::from(k) * 0.016;
+                let (_, i, share) = s.advance(&st, true).unwrap();
+                let shown = s.shown.as_mut().unwrap();
+                shown.fill(&st, i, share);
+                was = Some((shown.share, shown.reading_share));
+            }
+            assert!(matches!(was, Some((Sung::Width(w), _)) if w > 0.0 && w < 1.0), "{was:?}");
+            report(&mut st, 100.05, to, true);
+            let (_, now, _) = s.advance(&st, true).unwrap();
+            assert_eq!(now, 2);
+            assert_eq!(Some(s.shown.as_ref().unwrap().leaving_share), was, "seek to {to}");
+        }
+    }
+
+    #[test]
+    fn a_seek_long_into_a_pause_leaves_the_line_as_it_was() {
+        let mut st = song("[00:10.00]Paper lanterns on the line\n[00:12.00]Count the windows\n[00:30.00]Morning folds the map\n[00:40.00]Last light\n");
+        let mut s = State::default();
+        report(&mut st, 100.0, 10.5, false);
+        st.media_paused_at = Some(100.0);
+        let (_, i, share) = s.advance(&st, true).unwrap();
+        s.shown.as_mut().unwrap().fill(&st, i, share);
+        // No frame for 2 s: as long as the seek is.
+        report(&mut st, 102.0, 12.3, false);
+        assert_eq!(s.advance(&st, true).unwrap().1, 1);
+        let shown = s.shown.as_ref().unwrap();
+        assert!(shown.leaving.is_some() && matches!(share, Sung::Width(w) if w > 0.0 && w < 1.0));
+        assert_eq!(shown.leaving_share.0, share);
     }
 
     #[test]

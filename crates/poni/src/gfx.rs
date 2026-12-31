@@ -26,6 +26,7 @@
 use crate::icons::{self, Icon};
 use crate::glass::{GlassParams, GlassPass};
 use poni_core::geom::{palette, Color, Point, Rect};
+use poni_core::karaoke::Sung;
 use poni_core::look::{self, Look};
 use poni_core::svgpath::Seg;
 use std::collections::HashMap;
@@ -731,6 +732,21 @@ struct LayoutKey {
     line: u32,
     w: u32,
     h: u32,
+}
+
+/// The box of the character (cluster) `at` characters into `layout`'s `s`,
+/// and how far into it the fraction of `at` is. `None` past the text, or
+/// where an ellipsis cut it off.
+fn letter_at(layout: &IDWriteTextLayout, s: &str, at: f32) -> Option<(DWRITE_HIT_TEST_METRICS, f32)> {
+    let (byte, c) = s.char_indices().nth(at as usize)?;
+    let pos = s[..byte].encode_utf16().count() as u32;
+    let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+    unsafe { layout.HitTestTextPosition(pos, false, &mut x, &mut y, &mut m) }.ok()?;
+    if m.isTrimmed.as_bool() {
+        return None;
+    }
+    let into = (pos.saturating_sub(m.textPosition) as f32 + at.fract() * c.len_utf16() as f32) / m.length.max(1) as f32;
+    Some((m, into.clamp(0.0, 1.0)))
 }
 
 /// The most rows [`Canvas::text_filled`] fills through, and how far its clips
@@ -2211,14 +2227,19 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// [`Canvas::text`] with its first `share` (0..1, in reading order, row
-    /// by row) in `sung` and the rest in `st`'s colour: one layout, drawn
-    /// once per colour through clips on whole device pixels.
-    pub fn text_filled(&mut self, s: &str, r: Rect, st: &TextStyle, sung: Color, share: f32) {
-        if !(share > 0.0) {
+    /// [`Canvas::text`] with its first part (`share`: of its width, or so
+    /// many of its characters; in reading order, row by row) in `sung` and
+    /// the rest in `st`'s colour: one layout, drawn once per colour through
+    /// clips on whole device pixels.
+    pub fn text_filled(&mut self, s: &str, r: Rect, st: &TextStyle, sung: Color, share: Sung) {
+        let (none, all) = match share {
+            Sung::Width(w) => (!(w > 0.0), w >= 1.0),
+            Sung::Letters(n) => (!(n > 0.0), n >= s.chars().count() as f32),
+        };
+        if none {
             return self.text(s, r, st);
         }
-        if share >= 1.0 {
+        if all {
             return self.text(s, r, &st.color(sung));
         }
         if s.is_empty() || r.w <= 0.0 || r.h <= 0.0 {
@@ -2233,15 +2254,40 @@ impl<'a> Canvas<'a> {
             return self.text(s, r, st);
         }
         let rows = &rows[..(n as usize).min(FILL_ROWS)];
-        let (k, into) = poni_core::karaoke::split(rows.iter().map(|m| m.width), share);
-        let Some(row) = rows.get(k) else { return self.text(s, r, &st.color(sung)) };
+        // Words running both ways can't be filled from one side.
+        if rows.iter().any(|m| m.bidiLevel % 2 != rows[0].bidiLevel % 2) {
+            return self.fill_mixed(&layout, s, r, st.color, sung, share, rows);
+        }
         // Bands reach past the box for letters that hang out of it.
         let (left, right) = (r.x - FILL_OVERHANG, r.right() + FILL_OVERHANG);
-        let top = if k == 0 { r.y - FILL_OVERHANG } else { self.pixel_y(row.top) };
-        let bottom = if k + 1 == rows.len() { r.bottom() + FILL_OVERHANG } else { self.pixel_y(rows[k + 1].top) };
+        // Where the fill ends: that row's top and bottom, how far along it,
+        // and its direction.
+        let end = match share {
+            Sung::Width(share) => {
+                let (k, into) = poni_core::karaoke::split(rows.iter().map(|m| m.width), share);
+                rows.get(k).map(|row| {
+                    let top = if k == 0 { r.y - FILL_OVERHANG } else { self.pixel_y(row.top) };
+                    let bottom = if k + 1 == rows.len() { r.bottom() + FILL_OVERHANG } else { self.pixel_y(rows[k + 1].top) };
+                    let rtl = row.bidiLevel % 2 == 1;
+                    (top, bottom, if rtl { row.left + row.width - into } else { row.left + into }, rtl)
+                })
+            }
+            Sung::Letters(at) => letter_at(&layout, s, at).map(|(m, into)| {
+                // The row it stands on: the two hit tests place a row's top a
+                // little differently, so by the character's middle.
+                let middle = r.y + m.top + m.height / 2.0;
+                let row = rows.iter().map(|x| x.top).rfind(|t| *t <= middle).unwrap_or(rows[0].top);
+                let top = if row <= rows[0].top + 0.5 { r.y - FILL_OVERHANG } else { self.pixel_y(row) };
+                let below = rows.iter().map(|x| x.top).find(|t| *t > row + 0.5);
+                let bottom = below.map_or(r.bottom() + FILL_OVERHANG, |t| self.pixel_y(t));
+                let rtl = m.bidiLevel % 2 == 1;
+                (top, bottom, r.x + m.left + m.width * if rtl { 1.0 - into } else { into }, rtl)
+            }),
+        };
+        // Past the last row, or in the part cut off with an ellipsis: all.
+        let Some((top, bottom, x, rtl)) = end else { return self.text(s, r, &st.color(sung)) };
         // Right-to-left words fill from their right.
-        let rtl = row.bidiLevel % 2 == 1;
-        let x = self.pixel_x(if rtl { row.left + row.width - into } else { row.left + into });
+        let x = self.pixel_x(x);
         let (done, rest) = if rtl { ((x, right), (left, x)) } else { ((left, x), (x, right)) };
         let first = r.y - FILL_OVERHANG;
         let last = r.bottom() + FILL_OVERHANG;
@@ -2256,6 +2302,59 @@ impl<'a> Canvas<'a> {
                 self.draw_layout(&layout, r, colour);
                 self.unclip();
             }
+        }
+    }
+
+    /// [`Canvas::text_filled`] for Arabic or Hebrew beside Latin or digits,
+    /// `pieces` being its runs of one direction, row by row in reading order:
+    /// all in `ink`, then each sung part over it in `sung`, from its own side.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_mixed(&mut self, layout: &IDWriteTextLayout, s: &str, r: Rect, ink: Color, sung: Color, share: Sung, pieces: &[DWRITE_HIT_TEST_METRICS]) {
+        // The part `into` (0..=1) of a box, from the side it is read from.
+        let part = |m: &DWRITE_HIT_TEST_METRICS, left: f32, into: f32| {
+            let w = m.width * into;
+            let x = if m.bidiLevel % 2 == 1 { left + m.width - w } else { left };
+            (x, x + w)
+        };
+        match share {
+            Sung::Width(share) => {
+                let (k, into) = poni_core::karaoke::split(pieces.iter().map(|m| m.width), share);
+                self.draw_layout(layout, r, ink);
+                for m in pieces.iter().take(k) {
+                    self.fill_piece(layout, r, pieces, m.top, (m.left, m.left + m.width), sung);
+                }
+                if let Some(m) = pieces.get(k).filter(|m| m.width > 0.0) {
+                    self.fill_piece(layout, r, pieces, m.top, part(m, m.left, into / m.width), sung);
+                }
+            }
+            Sung::Letters(at) => {
+                let Some((now, into)) = letter_at(layout, s, at) else { return self.draw_layout(layout, r, sung) };
+                let mut done = [DWRITE_HIT_TEST_METRICS::default(); FILL_ROWS];
+                let mut n = 0u32;
+                if now.textPosition > 0 && unsafe { layout.HitTestTextRange(0, now.textPosition, r.x, r.y, Some(&mut done), &mut n) }.is_err() {
+                    return self.draw_layout(layout, r, ink);
+                }
+                self.draw_layout(layout, r, ink);
+                for m in &done[..(n as usize).min(FILL_ROWS)] {
+                    self.fill_piece(layout, r, pieces, m.top, (m.left, m.left + m.width), sung);
+                }
+                // The row the letter stands on, by its middle (as above).
+                let middle = r.y + now.top + now.height / 2.0;
+                let top = pieces.iter().map(|m| m.top).rfind(|t| *t <= middle).unwrap_or(pieces[0].top);
+                self.fill_piece(layout, r, pieces, top, part(&now, r.x + now.left, into), sung);
+            }
+        }
+    }
+
+    /// `layout` in `colour` between `x0` and `x1` of the row at `top`.
+    fn fill_piece(&mut self, layout: &IDWriteTextLayout, r: Rect, pieces: &[DWRITE_HIT_TEST_METRICS], top: f32, (x0, x1): (f32, f32), colour: Color) {
+        let y0 = if top <= pieces[0].top + 0.5 { r.y - FILL_OVERHANG } else { self.pixel_y(top) };
+        let y1 = pieces.iter().map(|m| m.top).find(|t| *t > top + 0.5).map_or(r.bottom() + FILL_OVERHANG, |t| self.pixel_y(t));
+        let (x0, x1) = (self.pixel_x(x0), self.pixel_x(x1));
+        if x1 > x0 && y1 > y0 {
+            unsafe { self.g.rt.PushAxisAlignedClip(&rectf(Rect::new(x0, y0, x1 - x0, y1 - y0)), D2D1_ANTIALIAS_MODE_ALIASED) };
+            self.draw_layout(layout, r, colour);
+            self.unclip();
         }
     }
 

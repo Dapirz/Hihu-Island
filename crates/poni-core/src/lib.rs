@@ -20,6 +20,7 @@ pub mod karaoke;
 pub mod look;
 pub mod lrc;
 pub mod lrclib;
+mod lyricsfile;
 pub mod names;
 pub mod notifications;
 pub mod nowplaying;

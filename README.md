@@ -47,7 +47,7 @@ While it rests, the island is a clock, a pair of eyes or nothing at all. When so
 
 ### Music, line by line
 
-Any player that Windows' media controls know, including the browser. Synced lyrics come from [LRCLIB](https://lrclib.net), and the line being sung fills with the cover's colour as it goes. Lyrics in other scripts get a Latin reading underneath. LRCLIB times whole lines, so the fill inside a line is an estimate. A timer running meanwhile counts on a row under the lyrics. Wrong lyrics? Ask for another copy, or shift the timing for each audio output.
+Any player that Windows' media controls know, including the browser. Synced lyrics come from [LRCLIB](https://lrclib.net), and the line being sung fills with the cover's colour as it goes. Lyrics in other scripts get a Latin reading underneath. Where LRCLIB has each word's time the fill follows the singing; for the rest it times whole lines, so the fill inside a line is an estimate. A timer running meanwhile counts on a row under the lyrics. Wrong lyrics? Ask for another copy, or shift the timing for each audio output.
 
 ### Pages, one hover away
 

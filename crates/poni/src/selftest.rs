@@ -592,6 +592,17 @@ enum Scene {
     /// island, and on the Music page where the line wraps.
     KaraokeClosed,
     KaraokePage,
+    /// The same moment with each word timed: one held word fills slowly, far
+    /// behind the guess. In Latin letters and in Japanese with readings, on
+    /// the closed island and on the Music page.
+    KaraokeWords,
+    KaraokeWordsPage,
+    KaraokeWordsReading,
+    KaraokeWordsReadingPage,
+    /// Arabic beside Latin and digits: the fill inside an Arabic word, and on
+    /// the page by width, without word times.
+    KaraokeMixed,
+    KaraokeMixedPage,
     /// Do not disturb: the Notifications page while it's on, and the notice
     /// once it's off.
     NotifyDnd,
@@ -840,7 +851,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 143] = [
+const SCENES: [Scene; 149] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -971,6 +982,12 @@ const SCENES: [Scene; 143] = [
     // Karaoke's fill through a line and its readings.
     Scene::KaraokeClosed,
     Scene::KaraokePage,
+    Scene::KaraokeWords,
+    Scene::KaraokeWordsPage,
+    Scene::KaraokeWordsReading,
+    Scene::KaraokeWordsReadingPage,
+    Scene::KaraokeMixed,
+    Scene::KaraokeMixedPage,
     // Following Windows' Do not disturb.
     Scene::NotifyDnd,
     Scene::DndSummary,
@@ -1056,6 +1073,12 @@ impl Scene {
             Scene::ClipEmpty => "page-clipboard-empty".into(),
             Scene::KaraokeClosed => "media-karaoke-reading".into(),
             Scene::KaraokePage => "page-media-karaoke".into(),
+            Scene::KaraokeWords => "media-karaoke-words".into(),
+            Scene::KaraokeWordsPage => "page-media-karaoke-words".into(),
+            Scene::KaraokeWordsReading => "media-karaoke-words-reading".into(),
+            Scene::KaraokeWordsReadingPage => "page-media-karaoke-words-reading".into(),
+            Scene::KaraokeMixed => "media-karaoke-mixed".into(),
+            Scene::KaraokeMixedPage => "page-media-karaoke-mixed".into(),
             Scene::NotifyDnd => "page-notifications-dnd".into(),
             Scene::DndSummary => "dnd-summary-notice".into(),
             Scene::TimerIdle => "page-timer-idle".into(),
@@ -1203,7 +1226,7 @@ impl Scene {
             Scene::TodayRepeat | Scene::TodayLightAccent | Scene::TodayWidest | Scene::TodayMonths | Scene::TodayTyping | Scene::TodayUndo | Scene::TodayFocused => Some(PageKind::Today),
             Scene::HeaderFull => Some(PageKind::Screentime),
             Scene::ClipPictures | Scene::ClipPicturesEnd | Scene::ClipEmpty => Some(PageKind::Clipboard),
-            Scene::KaraokePage => Some(PageKind::Media),
+            Scene::KaraokePage | Scene::KaraokeWordsPage | Scene::KaraokeWordsReadingPage | Scene::KaraokeMixedPage => Some(PageKind::Media),
             Scene::AuroraCustomPage | Scene::AuroraTealPage => Some(PageKind::Today),
             Scene::ScreenToday | Scene::ScreenDay | Scene::ScreenWeek | Scene::ScreenScrolled => Some(PageKind::Screentime),
             Scene::ScreenCompare | Scene::ScreenPastWeek | Scene::ScreenPastDay | Scene::ScreenNarrow | Scene::ScreenMonday => Some(PageKind::Screentime),
@@ -1222,7 +1245,7 @@ impl Scene {
     }
 
     fn media_playing(self) -> bool {
-        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic | Scene::BrowserLyric | Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot | Scene::KaraokeClosed | Scene::StopwatchMusic | Scene::TimerHourMusic | Scene::BreakDots | Scene::BreakNext | Scene::BreakDotsReading | Scene::BreakNextReading | Scene::AlarmMusic | Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricStopwatch | Scene::LyricTimerVolume | Scene::LyricTimerCountdown) || self.expanded()
+        matches!(self, Scene::Media | Scene::MediaTimer | Scene::MediaLyric | Scene::AsideLyric | Scene::AsidePeek | Scene::PrayerOk | Scene::IslandDrag | Scene::MessageOverMusic | Scene::IqomahMusic | Scene::IqomahMessage | Scene::PingMusic | Scene::CountdownMusic | Scene::AdzanMusic | Scene::VolumeMusic | Scene::BrowserMusic | Scene::BrowserLyric | Scene::GlowMusicDots | Scene::VolumeMusicDot | Scene::CardMusicDot | Scene::KaraokeClosed | Scene::KaraokeWords | Scene::KaraokeWordsReading | Scene::KaraokeMixed | Scene::StopwatchMusic | Scene::TimerHourMusic | Scene::BreakDots | Scene::BreakNext | Scene::BreakDotsReading | Scene::BreakNextReading | Scene::AlarmMusic | Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricStopwatch | Scene::LyricTimerVolume | Scene::LyricTimerCountdown) || self.expanded()
     }
 
     /// The island is off the middle of the screen.
@@ -2882,7 +2905,8 @@ impl SelfTest {
 
         if scene.media_playing() {
             let pos = if matches!(scene, Scene::MediaLyric | Scene::AsideLyric | Scene::PrayerOk | Scene::MessageOverMusic | Scene::BrowserMusic | Scene::BrowserLyric | Scene::LyricTimer | Scene::LyricStopwatch | Scene::LyricTimerVolume | Scene::LyricTimerCountdown) { self.lyric_pos } else { TRACK_POS_S };
-            let karaoke = matches!(scene, Scene::KaraokeClosed | Scene::KaraokePage | Scene::LyricTimerReading);
+            let timed = timed_scene(scene);
+            let karaoke = timed.is_some() || mixed_scene(scene).is_some() || matches!(scene, Scene::KaraokeClosed | Scene::KaraokePage | Scene::LyricTimerReading);
             let pos = if karaoke { KARAOKE_POS_S } else { pos };
             let pos = match scene {
                 Scene::BreakDots | Scene::BreakDotsReading => BREAK_POS_S,
@@ -2905,6 +2929,12 @@ impl SelfTest {
             }
             if karaoke {
                 st.lyrics = karaoke_lyrics(&self.track_key);
+            }
+            if let Some(reading) = timed {
+                st.lyrics = word_lyrics(&self.track_key, reading);
+            }
+            if let Some(words) = mixed_scene(scene) {
+                st.lyrics = mixed_lyrics(&self.track_key, words);
             }
             match scene {
                 Scene::BreakDots | Scene::BreakNext => st.lyrics = break_lyrics(&self.track_key, false),
@@ -3641,7 +3671,7 @@ impl SelfTest {
             let page = app.st.page;
             checks.push(check("page", page == want, format!("showing '{}', expected '{}'", page.key(), want.key())));
         }
-        if matches!(scene, Scene::MediaLyric | Scene::KaraokeClosed | Scene::BrowserLyric | Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricStopwatch) {
+        if matches!(scene, Scene::MediaLyric | Scene::KaraokeClosed | Scene::KaraokeWords | Scene::KaraokeWordsReading | Scene::KaraokeMixed | Scene::BrowserLyric | Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricStopwatch) {
             checks.push(lyric_line_check(&app.st));
         }
         if matches!(scene, Scene::LyricTimer | Scene::LyricTimerReading | Scene::LyricStopwatch | Scene::LyricTimerVolume | Scene::LyricTimerCountdown) {
@@ -3668,6 +3698,12 @@ impl SelfTest {
             let at = lines.iter().rposition(|l| l.time_s <= KARAOKE_POS_S);
             let share = at.map_or(0.0, |i| poni_core::karaoke::sung(KARAOKE_POS_S, lines[i].time_s, lines.get(i + 1).map(|n| n.time_s), &lines[i].text));
             checks.push(check("karaoke-mid-line", app.st.settings.lyrics_karaoke && (0.2..0.8).contains(&share), format!("{share:.2} of the line sung")));
+        }
+        if let Some(reading) = timed_scene(scene) {
+            checks.push(word_fill_check(&app.st, reading));
+        }
+        if let Some(words) = mixed_scene(scene) {
+            checks.push(mixed_fill_check(&app.st, words));
         }
         if matches!(scene, Scene::AlarmTimer | Scene::AlarmEvent | Scene::AlarmTask | Scene::AlarmMusic) {
             // The pills are whole inside the island and apart.
@@ -4166,6 +4202,85 @@ impl SelfTest {
 /// their thumbnails drawn here (no files). The history is empty elsewhere.
 /// Where the karaoke scenes hold the song: halfway through the line at 60 s.
 const KARAOKE_POS_S: f64 = 62.6;
+
+/// Whether `scene` is one with word times, and if so with readings.
+fn timed_scene(scene: Scene) -> Option<bool> {
+    match scene {
+        Scene::KaraokeWords | Scene::KaraokeWordsPage => Some(false),
+        Scene::KaraokeWordsReading | Scene::KaraokeWordsReadingPage => Some(true),
+        _ => None,
+    }
+}
+
+/// Original placeholder lines with their words timed, one word of the line at
+/// [`KARAOKE_POS_S`] held; `reading`: the Japanese line of [`karaoke_lyrics`].
+fn word_lyrics(track_key: &str, reading: bool) -> LyricsState {
+    let mut state = karaoke_lyrics(track_key);
+    let lyrics = parse_lrc(if reading {
+        "[00:55.00]朝をたたんで\n[01:00.00]<01:00.00>紙の舟よ、<01:04.00>言えなかった<01:04.30>言葉を<01:04.60>運んで<01:04.90>\n[01:05.00]灰色の海をこえて\n"
+    } else {
+        "[00:55.00]a quiet line before\n[01:00.00]<01:00.00>Slow <01:00.20>the <01:00.30>lanterns <01:00.50>drift <01:00.60>away <01:00.70>over <01:00.80>the <01:01.00>quiet <01:04.80>water <01:04.90>tonight<01:04.95>\n[01:05.00]and out across the bay\n"
+    });
+    let said = [("紙の舟よ、", "kami no fune yo,"), ("言えなかった", "ienakatta"), ("言葉を", "kotoba wo"), ("運んで", "hakonde")];
+    let said = said.iter().map(|(text, roman)| poni_core::romanize::Ruby { text: (*text).into(), roman: (*roman).into() }).collect();
+    state.ruby = if reading { vec![Vec::new(), said, Vec::new()] } else { Vec::new() };
+    state.lyrics = Some(lyrics);
+    state.content = 5 + u64::from(reading);
+    state
+}
+
+/// The fill of a timed scene ends inside the held word: "qui|et", 40.7
+/// characters in (the word after it is moved up, to be filled before the next
+/// line), or "紙の舟|よ、", 3.25 (10.4 of its reading). The guess
+/// would be far past both.
+fn word_fill_check(st: &AppState, reading: bool) -> Check {
+    use poni_core::karaoke::Sung;
+    let lines = st.lyrics.lyrics.as_ref().map(|l| &l.lines[..]).unwrap_or_default();
+    let line = lines.get(1);
+    let sung = line.map(|l| poni_core::karaoke::line(KARAOKE_POS_S, l, lines.get(2).map(|n| n.time_s)));
+    let want = if reading { 3.25 } else { 40.6 };
+    let mut ok = matches!(sung, Some(Sung::Letters(at)) if (at - want).abs() < 0.05) && st.settings.lyrics_karaoke;
+    let mut said = None;
+    if let (true, Some(Sung::Letters(at)), Some(line)) = (reading, sung, line) {
+        said = st.lyrics.ruby.get(1).and_then(|p| poni_core::romanize::reading_pos(p, &line.text, at));
+        ok &= said.is_some_and(|at| (at - 10.4).abs() < 0.05);
+    }
+    check("karaoke-word-fill", ok, format!("{sung:?} of the line, {said:?} of its reading"))
+}
+
+/// Whether `scene` is a mixed-direction one, and if so with word times.
+fn mixed_scene(scene: Scene) -> Option<bool> {
+    match scene {
+        Scene::KaraokeMixed => Some(true),
+        Scene::KaraokeMixedPage => Some(false),
+        _ => None,
+    }
+}
+
+/// Made-up lines of Arabic beside Latin and a digit; `words`: with word
+/// times, an Arabic word held at [`KARAOKE_POS_S`].
+fn mixed_lyrics(track_key: &str, words: bool) -> LyricsState {
+    let lyrics = parse_lrc(if words {
+        "[00:55.00]a quiet line before\n[01:00.00]<01:00.00>paper <01:00.40>boats <01:00.80>2 <01:01.20>قناديل <01:04.00>بعيدة <01:04.30>tonight<01:04.90>\n[01:05.00]and out across the bay\n"
+    } else {
+        "[00:55.00]a quiet line before\n[01:00.00]paper boats 2 قناديل بعيدة tonight\n[01:05.00]and out across the bay\n"
+    });
+    LyricsState { track_key: track_key.to_string(), status: LyricsStatus::Found, lyrics: Some(lyrics), source: "Sample".into(), content: 7 + u64::from(words), ..Default::default() }
+}
+
+/// Halfway through the held Arabic word (17.5 characters in), or by width
+/// about half the line.
+fn mixed_fill_check(st: &AppState, words: bool) -> Check {
+    use poni_core::karaoke::Sung;
+    let lines = st.lyrics.lyrics.as_ref().map(|l| &l.lines[..]).unwrap_or_default();
+    let sung = lines.get(1).map(|l| poni_core::karaoke::line(KARAOKE_POS_S, l, lines.get(2).map(|n| n.time_s)));
+    let ok = match sung {
+        Some(Sung::Letters(at)) => words && (at - 17.5).abs() < 0.05,
+        Some(Sung::Width(share)) => !words && (0.4..0.7).contains(&share),
+        None => false,
+    };
+    check("karaoke-mixed-fill", ok && st.settings.lyrics_karaoke, format!("{sung:?} of the line"))
+}
 
 /// Where the break scenes hold the song: halfway through the break of
 /// [`break_lyrics`], and just into the line after it.

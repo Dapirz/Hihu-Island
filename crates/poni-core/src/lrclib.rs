@@ -5,7 +5,8 @@
 //! crate; this module only builds URLs, cleans up messy media metadata and
 //! picks the best record.
 
-use crate::lrc::parse_lrc;
+use crate::lrc::{has_offset, parse_lrc, to_lrc, Lyrics};
+use crate::lyricsfile;
 use crate::urlenc::with_query;
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +55,19 @@ pub struct LrclibRecord {
     pub plain_lyrics: Option<String>,
     #[serde(default)]
     pub synced_lyrics: Option<String>,
+    /// The same lyrics with every word's time, in YAML. Read as a reply comes
+    /// in (`absorb_words` puts the words into `synced_lyrics`) and never kept.
+    #[serde(default, skip_serializing, deserialize_with = "text_or_nothing")]
+    pub lyricsfile: Option<String>,
+}
+
+/// A string, or nothing for anything else: an odd `lyricsfile` doesn't lose
+/// the record.
+fn text_or_nothing<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Some(s),
+        _ => None,
+    })
 }
 
 impl LrclibRecord {
@@ -62,6 +76,67 @@ impl LrclibRecord {
     }
     pub fn has_plain(&self) -> bool {
         self.plain_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
+    }
+    /// Whether the synced lyrics have their words' times ([`Lyrics::has_words`]).
+    pub fn has_words(&self) -> bool {
+        self.synced_lyrics.as_deref().is_some_and(|s| parse_lrc(s).has_words())
+    }
+    /// Move the reply's `lyricsfile` word times into `synced_lyrics`, as
+    /// enhanced LRC; the text and the lines' times stay as they were.
+    fn absorb_words(&mut self) {
+        let Some(file) = self.lyricsfile.take() else { return };
+        let Some(src) = self.synced_lyrics.as_deref() else { return };
+        // With an `[offset:]`, it isn't known whether the file's times have it.
+        if has_offset(src) {
+            return;
+        }
+        let Some(lines) = lyricsfile::read(&file) else { return };
+        let mut l = parse_lrc(src);
+        if l.synced && lines.iter().any(|x| !x.words.is_empty()) {
+            lyricsfile::attach(&mut l, &lines);
+            self.write_words(&l);
+        }
+    }
+    /// Write `timed` as the synced lyrics, when it has words and reads back
+    /// with the same text at the same times.
+    fn write_words(&mut self, timed: &Lyrics) -> bool {
+        let mut timed = timed.clone();
+        timed.drop_late_words();
+        if timed.lines.iter().all(|x| x.words.is_empty()) {
+            return false;
+        }
+        self.rewrite(&timed)
+    }
+    /// Take the words' times out of the synced lyrics; without any, not a
+    /// byte changes. A line starting with `[` keeps one at its own start
+    /// ([`to_lrc`]), which fills like a guess. `false`: they couldn't be
+    /// taken out, and nothing changed.
+    #[must_use]
+    pub fn drop_words(&mut self) -> bool {
+        let Some(src) = self.synced_lyrics.as_deref() else { return true };
+        let mut l = parse_lrc(src);
+        if l.lines.iter().all(|x| x.words.is_empty()) {
+            return true;
+        }
+        for line in &mut l.lines {
+            line.words.clear();
+            line.sung_end_s = None;
+        }
+        self.rewrite(&l)
+    }
+    /// Write `new` as the synced lyrics, when it reads back with the same text
+    /// at the same times.
+    fn rewrite(&mut self, new: &Lyrics) -> bool {
+        let Some(src) = self.synced_lyrics.as_deref() else { return false };
+        let out = to_lrc(new);
+        let (old, new) = (parse_lrc(src), parse_lrc(&out));
+        let same = old.synced == new.synced
+            && old.lines.len() == new.lines.len()
+            && old.lines.iter().zip(&new.lines).all(|(a, b)| a.text == b.text && (a.time_s - b.time_s).abs() < 0.001);
+        if same {
+            self.synced_lyrics = Some(out);
+        }
+        same
     }
     /// Synced lyrics with at least [`MIN_LINES`] timed lines of text.
     pub fn has_full_synced(&self) -> bool {
@@ -110,7 +185,7 @@ fn is_latin(c: char) -> bool {
 /// some copies on LRCLIB squeeze every line into the first minute (Dewa
 /// 19's "Separuh Nafas": 28 lines by 0:58 of 3:42), so they race ahead and
 /// end while the song plays on. Short or unknown lengths pass.
-pub fn spans_song(l: &crate::lrc::Lyrics, record_s: Option<f64>) -> bool {
+pub fn spans_song(l: &Lyrics, record_s: Option<f64>) -> bool {
     let Some(d) = record_s.filter(|d| *d >= 60.0) else { return true };
     let last = l.lines.iter().filter(|x| !x.text.trim().is_empty()).map(|x| x.time_s).fold(0.0, f64::max);
     last >= d * MIN_SPAN
@@ -143,7 +218,9 @@ pub fn search_url(q: &TrackQuery) -> String {
 }
 
 pub fn parse_get(json: &str) -> Result<LrclibRecord, String> {
-    serde_json::from_str(json).map_err(|e| e.to_string())
+    let mut record: LrclibRecord = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    record.absorb_words();
+    Ok(record)
 }
 
 /// The search hits worth ranking: LRCLIB's own best come first.
@@ -153,7 +230,69 @@ const MAX_HITS: usize = 50;
 /// whole number) is passed over instead of failing the whole reply.
 pub fn parse_search(json: &str) -> Result<Vec<LrclibRecord>, String> {
     let rows: Vec<serde_json::Value> = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    Ok(rows.into_iter().take(MAX_HITS).filter_map(|r| serde_json::from_value(r).ok()).collect())
+    let hits = rows.into_iter().take(MAX_HITS).filter_map(|r| serde_json::from_value::<LrclibRecord>(r).ok());
+    Ok(hits
+        .map(|mut r| {
+            r.absorb_words();
+            r
+        })
+        .collect())
+}
+
+/// `/api/get/<id>`: one record by its id.
+pub fn id_url(id: i64) -> String {
+    format!("{API_BASE}/get/{id}")
+}
+
+/// Another copy's words are borrowed only when the two recordings are this
+/// close in length, the lines start this close, and this share of the shown
+/// lines is found in the other copy.
+const BORROW_DRIFT_S: f64 = 2.0;
+const BORROW_START_S: f64 = 1.0;
+const BORROW_SHARE: f64 = 0.8;
+
+/// Give `shown`'s lines that have no words those of `other`, another copy of
+/// the same song with the same lines: the shown text and line times stay, the
+/// words move with their line's start. `false` when nothing was taken.
+pub fn borrow_words(shown: &mut LrclibRecord, other: &LrclibRecord) -> bool {
+    let (Some(a), Some(b)) = (shown.duration, other.duration) else { return false };
+    let q = TrackQuery { title: shown.track_name.clone(), artist: shown.artist_name.clone(), album: String::new(), duration_s: a.round().max(0.0) as u32 };
+    if (a - b).abs() > BORROW_DRIFT_S || !same_song(&q, other) {
+        return false;
+    }
+    let (Some(src), Some(from)) = (shown.synced_lyrics.as_deref(), other.synced_lyrics.as_deref()) else { return false };
+    let (mut l, from) = (parse_lrc(src), parse_lrc(from));
+    if !l.synced || !from.synced {
+        return false;
+    }
+    fn at(x: &Lyrics) -> Vec<(&str, f64)> {
+        x.lines.iter().map(|x| (x.text.as_str(), x.time_s)).collect()
+    }
+    let pairs = lyricsfile::pair(&at(&l), &at(&from), BORROW_START_S);
+    if (pairs.len() as f64) < l.text_lines() as f64 * BORROW_SHARE {
+        return false;
+    }
+    let mut took = false;
+    for (i, j) in pairs {
+        let theirs = &from.lines[j];
+        if !l.lines[i].words.is_empty() || theirs.words.is_empty() {
+            continue;
+        }
+        let shift = l.lines[i].time_s - theirs.time_s;
+        // Their words, found again in the shown line's own writing.
+        let chars: Vec<char> = theirs.text.chars().collect();
+        let ends = theirs.words.iter().skip(1).map(|w| w.at).chain([chars.len()]);
+        let words: Vec<(String, f64)> = theirs
+            .words
+            .iter()
+            .zip(ends)
+            .map(|(w, end)| (chars[w.at.min(end)..end].iter().collect(), (w.time_s + shift).max(0.0)))
+            .collect();
+        if let Some(words) = lyricsfile::place(&l.lines[i].text, &words) {
+            took |= l.lines[i].set_words(words, theirs.sung_end_s.map(|e| e + shift));
+        }
+    }
+    took && shown.write_words(&l)
 }
 
 /// Pick the best search hit: prefer synced lyrics, close duration and a
@@ -976,5 +1115,140 @@ mod tests {
         assert_ne!(legacy_cache_key(&a), legacy_cache_key(&b));
         assert_ne!(legacy_cache_key(&a), legacy_cache_key(&zero));
         assert_eq!(legacy_cache_key(&a), legacy_cache_key(&q("paper boats!", "the lanterns", "y", 201)));
+    }
+}
+
+#[cfg(test)]
+mod word_tests {
+    use super::*;
+
+    // Test fixtures are original placeholder text, not real song lyrics.
+    const SYNCED: &str = "[00:10.00]paper boats\n[00:20.00]\n[00:30.00]grey water\n[00:40.00]far shore\n[00:50.00]home again\n[02:00.00]home\n";
+    const FILE: &str = "lines:\n\
+        - text: paper boats\n  start_ms: 10000\n  words:\n  - text: 'paper '\n    start_ms: 10100\n  - text: boats\n    start_ms: 11000\n\
+        - text: grey water\n  start_ms: 30000\n  words:\n  - text: 'grey '\n    start_ms: 30000\n  - text: water\n    start_ms: 33000\n\
+        - text: far shore\n  start_ms: 40000\n  words:\n  - text: 'far '\n    start_ms: 40000\n  - text: shore\n    start_ms: 41000\n\
+        - text: home again\n  start_ms: 50000\n  end_ms: 52000\n  words:\n  - text: 'home '\n    start_ms: 50000\n  - text: again\n    start_ms: 51000\n";
+
+    fn record(synced: &str) -> LrclibRecord {
+        LrclibRecord {
+            id: 1,
+            track_name: "Paper Boats".into(),
+            artist_name: "The Lanterns".into(),
+            duration: Some(201.0),
+            synced_lyrics: Some(synced.into()),
+            ..Default::default()
+        }
+    }
+
+    fn reply(file: serde_json::Value) -> String {
+        serde_json::json!({ "id": 1, "trackName": "Paper Boats", "artistName": "The Lanterns", "duration": 201.0, "syncedLyrics": SYNCED, "lyricsfile": file }).to_string()
+    }
+
+    fn assert_same_text(a: &str, b: &str) {
+        let (a, b) = (parse_lrc(a), parse_lrc(b));
+        assert_eq!(a.lines.len(), b.lines.len());
+        assert!(a.lines.iter().zip(&b.lines).all(|(a, b)| a.text == b.text && (a.time_s - b.time_s).abs() < 0.001));
+    }
+
+    #[test]
+    fn a_reply_s_words_go_into_the_synced_lyrics() {
+        for r in [parse_get(&reply(FILE.into())).unwrap(), parse_search(&format!("[{}]", reply(FILE.into()))).unwrap().remove(0)] {
+            let synced = r.synced_lyrics.as_deref().unwrap();
+            assert!(r.lyricsfile.is_none() && r.has_words(), "{synced}");
+            assert!(synced.contains("[00:10.000]<00:10.100>paper <00:11.000>boats"), "{synced}");
+            assert!(synced.contains("<00:51.000>again<00:52.000>"), "{synced}");
+            assert_same_text(synced, SYNCED);
+            // The cache keeps no lyricsfile and reads back the same.
+            let json = serde_json::to_string(&r).unwrap();
+            assert!(!json.contains("lyricsfile"));
+            assert_eq!(serde_json::from_str::<LrclibRecord>(&json).unwrap(), r);
+        }
+        // No lyricsfile, an odd one, or a broken one: the reply as it was.
+        for file in [serde_json::Value::Null, 7.into(), serde_json::json!({}), "lines: [".into(), "lines: []".into()] {
+            let r = parse_get(&reply(file)).unwrap();
+            assert_eq!(r.synced_lyrics.as_deref(), Some(SYNCED));
+            assert!(r.lyricsfile.is_none());
+        }
+    }
+
+    #[test]
+    fn late_words_don_t_keep_good_ones_out() {
+        // Every line's last word comes after the next line has started.
+        let late = "[00:10.00]<00:10.00>paper <00:31.00>boats\n[00:20.00]\n[00:30.00]<00:30.00>grey <00:41.00>water\n[00:40.00]<00:40.00>far <00:51.00>shore\n[00:50.00]<00:50.00>home <02:01.00>again\n[02:00.00]home\n";
+        let mut shown = record(late);
+        assert!(!shown.has_words());
+        let donor = parse_get(&reply(FILE.into())).unwrap();
+        assert!(borrow_words(&mut shown, &donor));
+        assert!(shown.has_words());
+        assert_same_text(shown.synced_lyrics.as_deref().unwrap(), SYNCED);
+        // Nor are late words written from a reply.
+        let file = FILE.replace("start_ms: 11000", "start_ms: 31000");
+        let r = parse_get(&reply(file.into())).unwrap();
+        assert!(!r.synced_lyrics.as_deref().unwrap().contains("<00:31.000>boats"), "{:?}", r.synced_lyrics);
+    }
+
+    #[test]
+    fn words_are_borrowed_from_a_copy_of_the_same_lines() {
+        let donor = parse_get(&reply(FILE.into())).unwrap();
+        // The same lines 0.4 s later, written a little otherwise.
+        let later = "[00:10.40]Paper boats,\n[00:20.00]\n[00:30.40]Grey water\n[00:40.40]Far shore\n[00:50.40]Home again\n[02:00.00]home\n";
+        let mut shown = record(later);
+        assert!(borrow_words(&mut shown, &donor));
+        assert_same_text(shown.synced_lyrics.as_deref().unwrap(), later);
+        let l = parse_lrc(shown.synced_lyrics.as_deref().unwrap());
+        assert_eq!(l.lines[0].words.iter().map(|w| w.at).collect::<Vec<_>>(), [0, 6]);
+        assert!((l.lines[0].words[0].time_s - 10.5).abs() < 0.001);
+        assert!((l.lines[4].sung_end_s.unwrap() - 52.4).abs() < 0.001);
+        // Nothing new the second time.
+        assert!(!borrow_words(&mut shown, &donor));
+
+        let refused = |mut shown: LrclibRecord, donor: &LrclibRecord| {
+            let before = shown.clone();
+            assert!(!borrow_words(&mut shown, donor));
+            assert_eq!(shown, before);
+        };
+        // Another song, artist or length.
+        refused(LrclibRecord { track_name: "Paper Planes".into(), ..record(later) }, &donor);
+        refused(LrclibRecord { artist_name: "Nobody".into(), ..record(later) }, &donor);
+        refused(LrclibRecord { duration: Some(204.0), ..record(later) }, &donor);
+        refused(LrclibRecord { duration: None, ..record(later) }, &donor);
+        // Lines timed too far off, and too few of them alike.
+        refused(record("[00:12.00]paper boats\n[00:32.00]grey water\n[00:42.00]far shore\n[00:52.00]home again\n"), &donor);
+        refused(record("[00:10.00]paper boats\n[00:30.00]another row\n[00:40.00]more rows\n[00:50.00]home again\n"), &donor);
+        // A donor without words.
+        refused(record(later), &record(SYNCED));
+    }
+
+    #[test]
+    fn word_times_drop_from_a_line_that_starts_like_a_tag() {
+        use crate::lrc::Word;
+        let mut r = LrclibRecord { synced_lyrics: Some("[00:10.000]<00:10.000>[Part: A]alpha\n[00:20.000]<00:20.000>beta <00:21.000>gamma\n".into()), ..Default::default() };
+        assert!(r.drop_words());
+        let l = parse_lrc(r.synced_lyrics.as_deref().unwrap());
+        assert_eq!((l.lines[0].text.as_str(), l.lines[1].text.as_str()), ("[Part: A]alpha", "beta gamma"));
+        assert!(l.lines[1].words.is_empty(), "the old times stayed: {:?}", r.synced_lyrics);
+        assert_eq!(l.lines[0].words, [Word { at: 0, time_s: 10.0 }]);
+        let once = r.clone();
+        assert!(r.drop_words());
+        assert_eq!(r, once);
+    }
+
+    #[test]
+    fn word_times_drop_from_mangled_lyrics() {
+        const SRC: &str = "[00:10.000]<00:10.000>[Part: A]alpha <00:11.000>beta<00:12.000>\n[00:13.000] a < b >\n[00:14.000]\n\n[00:15.000][00:40.000]<00:15.000>[x]gamma delta\n[00:20.000]<00:20.000>epsilon <00:21.000><zeta>\n";
+        let mut seed = 0x2545_F491_4F6C_DD1D;
+        for _ in 0..30_000 {
+            let src = crate::lrc::mutate(SRC, &mut seed);
+            let mut r = LrclibRecord { synced_lyrics: Some(src.clone()), ..Default::default() };
+            assert!(r.drop_words(), "{src:?}");
+            let (a, b) = (parse_lrc(&src), parse_lrc(r.synced_lyrics.as_deref().unwrap()));
+            assert_eq!(a.lines.len(), b.lines.len(), "{src:?}");
+            for (a, b) in a.lines.iter().zip(&b.lines) {
+                assert!(a.text == b.text && (a.time_s - b.time_s).abs() < 0.001, "{src:?}");
+                let kept = b.words.is_empty() || b.text.starts_with('[') && b.words.len() == 1 && b.words[0].at == 0 && (b.words[0].time_s - b.time_s).abs() < 0.001;
+                assert!(kept && b.sung_end_s.is_none(), "old times stayed in {src:?}: {b:?}");
+            }
+        }
     }
 }

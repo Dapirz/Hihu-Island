@@ -80,6 +80,36 @@ pub fn reading(pieces: &[Ruby]) -> Option<String> {
     Some(out)
 }
 
+/// Where the first `pos` characters of `line` (a fraction is into the next
+/// one) end in [`reading`]`(pieces)`, counted the same way: each piece's
+/// reading is sung as its text is. `None` when the pieces aren't the line's.
+pub fn reading_pos(pieces: &[Ruby], line: &str, pos: f32) -> Option<f32> {
+    let mut left = line;
+    let (mut at, mut out, mut done) = (0usize, 0usize, 0.0f32);
+    for p in pieces {
+        left = left.strip_prefix(p.text.as_str())?;
+        let len = p.text.chars().count();
+        let said = if p.roman.is_empty() { &p.text } else { &p.roman };
+        let (mut letters, mut words) = (0, 0);
+        for word in said.split_whitespace() {
+            letters += word.chars().count();
+            words += 1;
+        }
+        if words > 0 {
+            // The space before it, and between its words.
+            let start = out + usize::from(out > 0);
+            out = start + letters + words - 1;
+            if pos >= (at + len) as f32 {
+                done = out as f32;
+            } else if pos > at as f32 {
+                done = start as f32 + (out - start) as f32 * (pos - at as f32) / len as f32;
+            }
+        }
+        at += len;
+    }
+    left.is_empty().then_some(done)
+}
+
 /// A word from a Japanese morphological analyzer (Windows' JapanesePhoneticAnalyzer gives
 /// DisplayText, YomiText in hiragana, IsPhraseStart).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -684,5 +714,28 @@ mod tests {
         assert_eq!(roman, "wǒ ài nǐ!");
         let (_, roman) = joined(&japanese_kana_ruby("「ねえ」、どうして？ ｶﾞﾝﾊﾞﾚ").unwrap());
         assert_eq!(roman, "\"nee\", doushite? ganbare");
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    #[test]
+    fn the_reading_is_sung_as_its_pieces_are() {
+        let p = |t: &str, r: &str| Ruby { text: t.into(), roman: r.into() };
+        let pieces = [p("紙の", "kami no"), p("舟よ ", "fune yo"), p("OK", "")];
+        let line = "紙の舟よ OK";
+        assert_eq!(reading(&pieces).unwrap(), "kami no fune yo OK");
+        let at = |pos| reading_pos(&pieces, line, pos).unwrap();
+        assert_eq!(at(0.0), 0.0);
+        assert!((at(1.0) - 3.5).abs() < 1e-4);
+        assert_eq!(at(2.0), 7.0);
+        assert!((at(3.5) - 11.5).abs() < 1e-4);
+        assert_eq!(at(5.0), 15.0);
+        assert_eq!(at(7.0), 18.0);
+        // Pieces of another line.
+        assert_eq!(reading_pos(&pieces, "紙の舟 OK", 2.0), None);
+        assert_eq!(reading_pos(&pieces[..2], line, 2.0), None);
     }
 }
