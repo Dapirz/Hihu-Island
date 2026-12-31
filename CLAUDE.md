@@ -22,7 +22,7 @@ Repo ini fork pribadi dari `lucacadalora/oyenza-studio` (remote `upstream`). Tuj
 ## Beda dari Oyenza
 
 - AGENTS.md sudah berisi aturan Hihu (ditulis ulang 31 Des 2026), dipakai semua agen termasuk Codex. Kalau cherry-pick dari Oyenza menyentuhnya, pertahankan versi Hihu.
-- Rilis ala Oyenza (tag `ci`, website `site/`, `latest.json` bertanda tangan, Mac signing, creator links) tidak dipakai. Hihu punya jalurnya sendiri: installer `installer\hihu.iss` dibuat dengan `tools\installer.ps1`, rilis GitHub `vX.Y.Z` di `Dapirz/Hihu-Island`, dan app hanya mengecek apakah ada versi baru (lihat Settings, data, backup). Versi di `Cargo.toml` (workspace, sekarang 1.1.1) dan crate sendiri di `Cargo.lock`; `crates/poni/res/poni.rc` juga memuat versinya (dicek tes).
+- Rilis ala Oyenza (tag `ci`, website `site/`, `latest.json` bertanda tangan, Mac signing, creator links) tidak dipakai. Hihu punya jalurnya sendiri: installer `installer\hihu.iss` dibuat dengan `tools\installer.ps1`, rilis GitHub `vX.Y.Z` di `Dapirz/Hihu-Island`, dan app hanya mengecek apakah ada versi baru (lihat Settings, data, backup). Versi di `Cargo.toml` (workspace, sekarang 1.2.0) dan crate sendiri di `Cargo.lock`; `crates/poni/res/poni.rc` juga memuat versinya (dicek tes).
 - Nama folder data, mutex, registry dan uninstall key memakai nama fork supaya tidak bentrok dengan Poni (Bos Digital) atau Oyenza Studio resmi. Keduanya memakai `%APPDATA%\Poni` dan `%LOCALAPPDATA%\Poni`, dan uninstaller Oyenza menghapus `%LOCALAPPDATA%\Poni` seluruhnya.
 
 ## Fitur
