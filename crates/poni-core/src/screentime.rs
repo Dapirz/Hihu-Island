@@ -10,7 +10,7 @@
 //! went off, or nobody touched it for a while. Days are local dates
 //! ("2026-11-23"), so they sort as text.
 
-use crate::datetime::{civil_from_days, days_from_civil};
+use crate::datetime::{civil_from_days, days_from_civil, weekday_from_days};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -42,6 +42,12 @@ pub struct Usage {
 /// A local date as the days are keyed.
 pub fn day_key(year: i32, month: u8, day: u8) -> String {
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The Monday of the Monday-to-Sunday week holding `day` (days since
+/// 1970-01-01).
+pub fn week_start(day: i64) -> i64 {
+    day - (i64::from(weekday_from_days(day)) + 6) % 7
 }
 
 /// The first day of the `keep` days that end on `today` (None: `today` isn't
@@ -151,16 +157,16 @@ impl Usage {
         full.into_iter().chain(summed).min().and_then(|d| parse_key(d))
     }
 
-    /// How the seven days ending `weeks_back` weeks ago compare with the
-    /// seven before them, in percent. The week ending today compares its six
-    /// complete days with the same weekdays a week earlier. None unless
-    /// counting had started by the earlier span's first day, and that span
-    /// has any time.
+    /// How the Monday-to-Sunday week `weeks_back` weeks before today's
+    /// compares with the one before it, in percent. This week compares its
+    /// complete days (Monday to yesterday) with the same weekdays a week
+    /// earlier. None on a Monday for this week (no day is complete), and
+    /// unless counting had started by the earlier span's first day and that
+    /// span has any time.
     pub fn week_change(&self, today: i64, weeks_back: u32, keep: usize) -> Option<i64> {
-        let end = today - 7 * i64::from(weeks_back) - i64::from(weeks_back == 0);
-        let days = if weeks_back == 0 { 6 } else { 7 };
-        let start = end - (days - 1);
-        if self.oldest(today, keep)? > start - 7 {
+        let start = week_start(today) - 7 * i64::from(weeks_back);
+        let days = if weeks_back == 0 { today - start } else { 7 };
+        if days == 0 || self.oldest(today, keep)? > start - 7 {
             return None;
         }
         let sum = |from: i64| (from..from + days).map(|d| self.total(&key_of(d))).sum::<u64>() as i64;
@@ -212,13 +218,25 @@ pub fn sum_apps<'a>(days: impl Iterator<Item = &'a BTreeMap<String, AppTime>>) -
     v
 }
 
-/// "12% less than the week before" and its short form "−12%".
-pub fn change_text(percent: i64) -> (String, String) {
-    match percent {
-        0 => ("Same as the week before".to_string(), "0%".to_string()),
-        p if p < 0 => (format!("{}% less than the week before", -p), format!("\u{2212}{}%", -p)),
-        p => (format!("{p}% more than the week before"), format!("+{p}%")),
-    }
+/// How a week compares, in words, longest first (the page shows the longest
+/// that fits): "12% less than the week before", "−12% vs week before",
+/// "−12%". `this_week`: only its complete days were compared
+/// ([`Usage::week_change`]), so the words say "the same days last week", then
+/// "last week". An older week's middle form drops "the" to fit the narrowest
+/// island.
+pub fn change_text(percent: i64, this_week: bool) -> [String; 3] {
+    let (than, vs) = if this_week { ("the same days last week", "last week") } else { ("the week before", "week before") };
+    let figure = match percent {
+        0 => "0%".to_string(),
+        p if p < 0 => format!("\u{2212}{}%", -p),
+        p => format!("+{p}%"),
+    };
+    let (long, middle) = match percent {
+        0 if this_week => (format!("No change from {than}"), format!("Same as {vs}")),
+        0 => (format!("Same as {than}"), format!("Same as {vs}")),
+        p => (format!("{}% {} than {than}", p.abs(), if p < 0 { "less" } else { "more" }), format!("{figure} vs {vs}")),
+    };
+    [long, middle, figure]
 }
 
 /// Most time first, ties by name.
@@ -397,42 +415,73 @@ mod tests {
     }
 
     #[test]
+    fn a_week_starts_on_monday() {
+        let d = days_from_civil;
+        // Monday 28 December 2026 to Sunday 3 January 2027: all seven
+        // weekdays, across a month's and a year's end.
+        for i in 0..7 {
+            assert_eq!(week_start(d(2026, 12, 28) + i), d(2026, 12, 28), "day {i}");
+        }
+        assert_eq!(week_start(d(2026, 12, 27)), d(2026, 12, 21), "Sunday ends its week");
+        assert_eq!(week_start(d(2027, 1, 4)), d(2027, 1, 4), "the next Monday starts one");
+        assert_eq!(week_start(d(2026, 12, 1)), d(2026, 11, 30), "into the month before");
+        assert_eq!(week_start(d(1969, 12, 28)), d(1969, 12, 22), "before 1970 too");
+    }
+
+    #[test]
     fn a_week_compares_with_the_one_before() {
-        let today = days_from_civil(2026, 1, 1) + 40;
+        // Day 39 (9 February 2026) is a Monday.
+        let monday = days_from_civil(2026, 1, 1) + 39;
+        assert_eq!(week_start(monday), monday);
+        let thursday = monday + 3;
         let mut u = Usage::default();
         let set = |u: &mut Usage, i: i64, secs: u64| {
             u.totals.insert(nth(i), secs);
         };
-        // Days 27..=33 at 100 s, 34..=39 at 80 s, today far more.
-        for i in 27..34 {
+        // The week before (32..=38) at 100 s, this Monday to Wednesday at 80 s,
+        // Thursday on far more.
+        for i in 32..39 {
             set(&mut u, i, 100);
         }
-        for i in 34..40 {
+        for i in 39..42 {
             set(&mut u, i, 80);
         }
-        set(&mut u, 40, 9999);
-        // This week: days 34..=39 against 27..=32, today left out.
-        assert_eq!(u.week_change(today, 0, HISTORY_DAYS), Some(-20));
-        // Last week (27..=33) against 20..=26: counting hadn't started.
-        assert_eq!(u.week_change(today, 1, HISTORY_DAYS), None);
-        set(&mut u, 20, 350);
-        assert_eq!(u.week_change(today, 1, HISTORY_DAYS), Some(100));
-        assert_eq!(u.week_change(today, 0, KEEP_DAYS), None, "seven days kept: nothing before");
+        for i in 42..46 {
+            set(&mut u, i, 9999);
+        }
+        // Monday: no complete day yet.
+        assert_eq!(u.week_change(monday, 0, HISTORY_DAYS), None);
+        // Midweek: Monday to Wednesday against the same days, today left out.
+        assert_eq!(u.week_change(thursday, 0, HISTORY_DAYS), Some(-20));
+        // Sunday: Monday to Saturday against the same six days.
+        let mut full = u.clone();
+        for i in 42..45 {
+            set(&mut full, i, 120);
+        }
+        assert_eq!(full.week_change(monday + 6, 0, HISTORY_DAYS), Some(0));
+        // A past week: all seven days of 32..=38 against 25..=31.
+        assert_eq!(u.week_change(thursday, 1, HISTORY_DAYS), None, "counting hadn't started");
+        set(&mut u, 25, 350);
+        assert_eq!(u.week_change(thursday, 1, HISTORY_DAYS), Some(100));
+        assert_eq!(u.week_change(thursday, 0, KEEP_DAYS), None, "seven days kept: last Monday is gone");
         // Counting started one day into the earlier span.
         let mut late = u.clone();
-        late.totals.retain(|d, _| *d >= nth(28));
-        assert_eq!(late.week_change(today, 0, HISTORY_DAYS), None);
+        late.totals.retain(|d, _| *d >= nth(33));
+        assert_eq!(late.week_change(thursday, 0, HISTORY_DAYS), None);
         // An earlier span with no time at all.
         let mut empty = u.clone();
-        empty.totals.retain(|d, _| *d < nth(27) || *d > nth(33));
-        assert_eq!(empty.week_change(today, 0, HISTORY_DAYS), None);
+        empty.totals.retain(|d, _| *d < nth(32) || *d > nth(38));
+        assert_eq!(empty.week_change(thursday, 0, HISTORY_DAYS), None);
     }
 
     #[test]
     fn changes_read_as_words() {
-        assert_eq!(change_text(-12), ("12% less than the week before".into(), "\u{2212}12%".into()));
-        assert_eq!(change_text(8), ("8% more than the week before".into(), "+8%".into()));
-        assert_eq!(change_text(0).0, "Same as the week before");
+        assert_eq!(change_text(-12, false), ["12% less than the week before", "\u{2212}12% vs week before", "\u{2212}12%"]);
+        assert_eq!(change_text(8, false), ["8% more than the week before", "+8% vs week before", "+8%"]);
+        assert_eq!(change_text(0, false), ["Same as the week before", "Same as week before", "0%"]);
+        assert_eq!(change_text(-12, true), ["12% less than the same days last week", "\u{2212}12% vs last week", "\u{2212}12%"]);
+        assert_eq!(change_text(8, true), ["8% more than the same days last week", "+8% vs last week", "+8%"]);
+        assert_eq!(change_text(0, true), ["No change from the same days last week", "Same as last week", "0%"]);
     }
 
     #[test]

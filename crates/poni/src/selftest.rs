@@ -630,6 +630,7 @@ enum Scene {
     ScreenPastWeek,
     ScreenPastDay,
     ScreenNarrow,
+    ScreenMonday,
     AuroraTeal,
     /// The widest states, for narrow islands: Today's row with every pill at
     /// its longest ("Monthly", then "12 mos"), the Tasks date picker the same,
@@ -839,7 +840,7 @@ const SAMPLE_SCRIPT: &str = "Hi everyone, this one takes two minutes. Today I'll
 Drop any file on the island and it waits on the Shelf. Drag it out when you need it. \
 No cable, no account, nothing to install.\n\nThat's it. Thanks for watching.";
 
-const SCENES: [Scene; 142] = [
+const SCENES: [Scene; 143] = [
     Scene::IdleClock,
     Scene::IdleEyes,
     Scene::Media,
@@ -986,8 +987,8 @@ const SCENES: [Scene; 142] = [
     Scene::TimerHour,
     Scene::TimerHourMusic,
     Scene::BothClocks,
-    // The Screen time page: today, an earlier day, the seven days and the
-    // list scrolled.
+    // The Screen time page: today, an earlier day, the week and the list
+    // scrolled.
     Scene::ScreenToday,
     Scene::ScreenDay,
     Scene::ScreenWeek,
@@ -996,6 +997,7 @@ const SCENES: [Scene; 142] = [
     Scene::ScreenPastWeek,
     Scene::ScreenPastDay,
     Scene::ScreenNarrow,
+    Scene::ScreenMonday,
     // A browser's song with synced lyrics, sung on the closed island.
     Scene::BrowserLyric,
     // A break in the middle of a song, then the line after it (each pair in
@@ -1176,6 +1178,7 @@ impl Scene {
             Scene::ScreenPastWeek => "page-screentime-past-week".into(),
             Scene::ScreenPastDay => "page-screentime-past-day".into(),
             Scene::ScreenNarrow => "page-screentime-narrow".into(),
+            Scene::ScreenMonday => "page-screentime-monday".into(),
         }
     }
 
@@ -1203,7 +1206,7 @@ impl Scene {
             Scene::KaraokePage => Some(PageKind::Media),
             Scene::AuroraCustomPage | Scene::AuroraTealPage => Some(PageKind::Today),
             Scene::ScreenToday | Scene::ScreenDay | Scene::ScreenWeek | Scene::ScreenScrolled => Some(PageKind::Screentime),
-            Scene::ScreenCompare | Scene::ScreenPastWeek | Scene::ScreenPastDay | Scene::ScreenNarrow => Some(PageKind::Screentime),
+            Scene::ScreenCompare | Scene::ScreenPastWeek | Scene::ScreenPastDay | Scene::ScreenNarrow | Scene::ScreenMonday => Some(PageKind::Screentime),
             _ => None,
         }
     }
@@ -3023,7 +3026,7 @@ impl SelfTest {
                 clock::hold_local(Some(LocalDateTime { year: 2026, month: 12, day: 28, hour: 10, minute: 8, second: 0 }));
             }
         }
-        seed_screentime(st, scene, self.theme);
+        seed_screentime(st, scene);
         // Screen time on with a counted day, its switch clicked once.
         st.ui.addon_armed = None;
         st.settings.set_addon(poni_core::addons::SCREEN_TIME.id, false);
@@ -3831,9 +3834,17 @@ impl SelfTest {
             let past = matches!(scene, Scene::ScreenPastWeek | Scene::ScreenPastDay | Scene::ScreenNarrow);
             let want_back = past || matches!(scene, Scene::ScreenDay | Scene::ScreenWeek | Scene::ScreenCompare);
             let arrows = (app.selftest_hit_center(wid("screen.prev")).is_some(), app.selftest_hit_center(wid("screen.next")).is_some());
-            let want_arrows = (past || scene == Scene::ScreenCompare, past);
-            let ok = bars == 7 && back == want_back && arrows == want_arrows && (scroll > 0.0) == (scene == Scene::ScreenScrolled);
+            let want_arrows = (past || matches!(scene, Scene::ScreenCompare | Scene::ScreenMonday), past);
+            // Only the days up to the held date can be clicked: Monday to
+            // Thursday, the Monday alone, or a whole past week.
+            let want_bars = if past { 7 } else if scene == Scene::ScreenMonday { 1 } else { 4 };
+            let ok = bars == want_bars && back == want_back && arrows == want_arrows && (scroll > 0.0) == (scene == Scene::ScreenScrolled);
             checks.push(check("screen-time", ok, format!("{bars} bars, back {back}, arrows {arrows:?}, scrolled {scroll:.0} DIP")));
+            // A comparison says what it compares with, not the bare figure.
+            if matches!(scene, Scene::ScreenCompare | Scene::ScreenPastWeek | Scene::ScreenNarrow) {
+                let form = crate::pages::screentime::change_form();
+                checks.push(check("screen-change", form.is_some_and(|f| f < 2), format!("form {form:?} (0 longest, 2 the figure)")));
+            }
         }
         if scene == Scene::TaskDuePicker {
             let at = app.selftest_hit_center(crate::ui::wid_n("tasks.pick.quick", 1));
@@ -4257,9 +4268,10 @@ fn page_width() -> f32 {
     std::env::var("PONI_SELFTEST_WIDTH").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|w| w.is_finite()).map_or(620.0, |w| w.clamp(EXPANDED_WIDTH_MIN, 900.0))
 }
 
-/// The Screen time page's scenes: a made-up week on a set date, today and
-/// six days before it (one with nothing). The add-on is off elsewhere.
-fn seed_screentime(st: &mut AppState, scene: Scene, theme: Theme) {
+/// The Screen time page's scenes: made-up days on a set date (a Thursday, one
+/// on a Monday), today and six before it (one with nothing), only this week's
+/// of them without a history. The add-on is off elsewhere.
+fn seed_screentime(st: &mut AppState, scene: Scene) {
     let on = scene.page() == Some(PageKind::Screentime);
     st.addons.insert(poni_core::addons::SCREEN_TIME.id, if on { AddonStatus::Ready } else { AddonStatus::Off });
     st.screen = Default::default();
@@ -4270,10 +4282,9 @@ fn seed_screentime(st: &mut AppState, scene: Scene, theme: Theme) {
         crate::pages::screentime::reset(st);
         return;
     }
-    // (A Diorama run holds its own date.)
-    if theme != Theme::Diorama {
-        clock::hold_local(Some(LocalDateTime { year: 2026, month: 12, day: 28, hour: 16, minute: 30, second: 0 }));
-    }
+    // (In a Diorama run too: the week's look goes by the weekday.)
+    let (month, date) = if scene == Scene::ScreenMonday { (12, 28) } else { (12, 31) };
+    clock::hold_local(Some(LocalDateTime { year: 2026, month, day: date, hour: 16, minute: 30, second: 0 }));
     let today = clock::local_shown();
     // Minutes per app, six days ago first.
     const APPS: [(&str, &str, [u64; 7]); 10] = [
@@ -4290,12 +4301,15 @@ fn seed_screentime(st: &mut AppState, scene: Scene, theme: Theme) {
     ];
     // The narrowest page takes the longest figures.
     let times = if scene == Scene::ScreenNarrow { 2 } else { 1 };
+    let history = matches!(scene, Scene::ScreenCompare | Scene::ScreenPastWeek | Scene::ScreenPastDay | Scene::ScreenNarrow | Scene::ScreenMonday);
+    let day = days_from_civil(today.year, today.month, today.day);
     for (key, name, minutes) in APPS {
         for (i, m) in minutes.iter().enumerate() {
-            st.screen.add(&today.add_days(i as i64 - 6).day_key(), key, name, "", m * 60 * times);
+            if history || day + i as i64 - 6 >= poni_core::screentime::week_start(day) {
+                st.screen.add(&today.add_days(i as i64 - 6).day_key(), key, name, "", m * 60 * times);
+            }
         }
     }
-    let history = matches!(scene, Scene::ScreenCompare | Scene::ScreenPastWeek | Scene::ScreenPastDay | Scene::ScreenNarrow);
     if history {
         // Four more weeks, each a little busier or quieter than this one.
         let mut older = poni_core::screentime::Usage::default();
@@ -4309,7 +4323,6 @@ fn seed_screentime(st: &mut AppState, scene: Scene, theme: Theme) {
         }
         st.screen_old = ScreenOld::Ready(older);
     }
-    let day = days_from_civil(today.year, today.month, today.day);
     st.ui.screen_view = match scene {
         // Three days back.
         Scene::ScreenDay => ScreenView::Day(day - 3),

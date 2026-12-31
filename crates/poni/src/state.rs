@@ -439,11 +439,11 @@ pub const ARMED_LINE: &str = "Deletes its history. Click again to switch off.";
 pub enum ScreenView {
     #[default]
     Today,
-    /// An earlier day of the seven, as days since 1970-01-01, so midnight
+    /// An earlier day still kept, as days since 1970-01-01, so midnight
     /// doesn't put another day in its place.
     Day(i64),
-    /// Seven days added up: those ending this many weeks back (0: the last
-    /// seven).
+    /// A Monday-to-Sunday week added up: the one this many weeks before
+    /// today's (0: this week).
     Week(u32),
 }
 

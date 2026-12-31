@@ -1,10 +1,11 @@
-//! Screen time page (the Screen time add-on): a day's total, seven days as
-//! bars, and that day's apps, most time first, each with its icon.
+//! Screen time page (the Screen time add-on): a day's total, its week's days
+//! (Monday to Sunday) as bars, and that day's apps, most time first, each with
+//! its icon. Days still to come are faint stubs that can't be clicked.
 //!
-//! A click on a bar shows its day; the line under the total adds the seven
-//! days up. The chevrons beside the bars go back a week at a time (the older
-//! days are read then, `Command::ScreenHistory`), and a week says how it
-//! compares with the one before. The list scrolls.
+//! A click on a bar shows its day; the line under the total adds the week up.
+//! The chevrons beside the bars go back a week at a time (the older days are
+//! read then, `Command::ScreenHistory`), and a week says how it compares with
+//! the one before. The list scrolls.
 //!
 //! The stretch under way counts too, up to now, so the page agrees with the
 //! clock while it's open (it asks for a frame each half minute then). The
@@ -24,8 +25,10 @@ use crate::state::{AppState, ScreenOld, ScreenView};
 use crate::ui::{wid, wid_n, Ui};
 use poni_core::datetime::{civil_from_days, days_from_civil, weekday_from_days, MONTH_SHORT, WEEKDAY_SHORT};
 use poni_core::geom::{palette, Color, Rect};
-use poni_core::screentime::{change_text, fmt_dur, sort_apps, sum_apps, AppTime, KEEP_DAYS};
+use poni_core::screentime::{change_text, fmt_dur, sort_apps, sum_apps, week_start, AppTime};
 
+/// A week's bars, Monday first.
+const WEEK: usize = 7;
 const H: f32 = 230.0;
 /// The top: the total on the left, the week's bars on the right.
 const TOP_H: f32 = 64.0;
@@ -45,6 +48,13 @@ const REFRESH_S: f64 = 30.0;
 
 thread_local! {
     static GLIDE: Glide = const { Glide::new() };
+    static CHANGE_FORM: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Which of [`change_text`]'s forms the last draw showed (0: the longest), for
+/// the self-test.
+pub fn change_form() -> Option<usize> {
+    CHANGE_FORM.get()
 }
 
 pub fn height(_st: &AppState) -> f32 {
@@ -67,14 +77,41 @@ fn show(st: &mut AppState, view: ScreenView) {
     GLIDE.with(Glide::reset);
 }
 
-/// `view` as it stands on day `today`, keeping `keep` days: a day or week
-/// that has left them (or a clock set back past a day) is today again.
+/// `view` as it stands on day `today`, keeping `keep` days: a day that has
+/// left them (or a clock set back past it), or a week whose Sunday has, is
+/// today again.
 fn current(view: ScreenView, today: i64, keep: i64) -> ScreenView {
     match view {
         ScreenView::Day(d) if !(1..keep).contains(&(today - d)) => ScreenView::Today,
-        ScreenView::Week(n) if i64::from(n) * 7 >= keep => ScreenView::Today,
+        ScreenView::Week(n) if week_start(today) - 7 * i64::from(n) + 6 < today - (keep - 1) => ScreenView::Today,
         v => v,
     }
+}
+
+/// How many weeks before today's the week `view` shows is.
+fn weeks_back(view: ScreenView, today: i64) -> u32 {
+    match view {
+        ScreenView::Today => 0,
+        ScreenView::Day(d) => ((week_start(today) - week_start(d)) / 7) as u32,
+        ScreenView::Week(n) => n,
+    }
+}
+
+/// The bar that's picked, Monday 0 (None: the whole week is).
+fn shown_bar(view: ScreenView, today: i64) -> Option<usize> {
+    let day = match view {
+        ScreenView::Today => today,
+        ScreenView::Day(d) => d,
+        ScreenView::Week(_) => return None,
+    };
+    Some((day - week_start(day)) as usize)
+}
+
+/// The days of the week starting on `monday` that count: those from
+/// `first_kept` to `today`. None: left the kept days, or still to come (a day
+/// a wrong clock dated ahead isn't counted).
+fn week_days(monday: i64, first_kept: i64, today: i64) -> [Option<i64>; WEEK] {
+    std::array::from_fn(|i| Some(monday + i as i64).filter(|d| (first_kept..=today).contains(d)))
 }
 
 /// "15 – 21 Dec", "28 Nov – 4 Dec".
@@ -186,39 +223,34 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     let keep = st.settings.screen_keep_days as usize;
     let view = current(st.ui.screen_view, today, keep as i64);
     st.ui.screen_view = view;
-    let weeks = match view {
-        ScreenView::Today => 0,
-        ScreenView::Day(d) => ((today - d) / 7) as u32,
-        ScreenView::Week(n) => n,
-    };
+    let weeks = weeks_back(view, today);
+    CHANGE_FORM.set(None);
 
-    // The seven days on show, the newest last. A day past the keep is blank.
-    let last = today - 7 * i64::from(weeks);
-    let day_of = |i: usize| last - (KEEP_DAYS - 1 - i) as i64;
+    // The week on show, Monday first. A day past the keep or still to come is
+    // blank.
+    let monday = week_start(today) - 7 * i64::from(weeks);
+    let day_of = |i: usize| monday + i as i64;
     let first_kept = today - (keep as i64 - 1);
-    let keys: Vec<String> = (0..KEEP_DAYS).map(|i| if day_of(i) < first_kept { String::new() } else { st.local.add_days(day_of(i) - today).day_key() }).collect();
+    let counted = week_days(monday, first_kept, today);
+    let keys: Vec<String> = counted.iter().map(|d| d.map_or_else(String::new, |d| st.local.add_days(d - today).day_key())).collect();
     let totals: Vec<u64> = keys.iter().map(|k| st.screen.total(k) + live_on(st, std::slice::from_ref(k)).map_or(0, |l| l.1)).collect();
     let week_total: u64 = totals.iter().sum();
-    let shown = match view {
-        ScreenView::Today => Some(KEEP_DAYS - 1),
-        ScreenView::Day(d) => Some(KEEP_DAYS - 1 - (last - d) as usize),
-        ScreenView::Week(_) => None,
-    };
+    let shown = shown_bar(view, today);
     let mut next = None;
 
     // Where the bars sit: a gutter each side once there's anywhere to go.
     let older = st.screen.oldest(today, keep);
-    let gutter = weeks > 0 || older.is_some_and(|d| d <= today - KEEP_DAYS as i64);
+    let gutter = weeks > 0 || older.is_some_and(|d| d < monday);
     let edge = if gutter { ARROW_W + ARROW_GAP } else { 0.0 };
-    let bw = (BARS_W - BAR_GAP * (KEEP_DAYS as f32 - 1.0)) / KEEP_DAYS as f32;
+    let bw = (BARS_W - BAR_GAP * (WEEK as f32 - 1.0)) / WEEK as f32;
     let x0 = area.right() - edge - BARS_W;
     // Where the left side's text has to stop.
     let text_end = x0 - edge - BAR_GAP;
 
     // What is shown, its total, and the week's line under it.
     let label = match view {
-        ScreenView::Week(0) => "Last 7 days".to_string(),
-        ScreenView::Week(_) => range_label(day_of(0), last),
+        ScreenView::Week(0) => "This week".to_string(),
+        ScreenView::Week(_) => range_label(monday, monday + 6),
         ScreenView::Today => day_label(today, today),
         ScreenView::Day(d) => day_label(d, today),
     };
@@ -247,9 +279,9 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         if let Some(percent) = st.screen.week_change(today, n, keep) {
             let style = TextStyle::footnote().color(palette::TEXT_DIM);
             let x = area.x + ui.c.measure(&big, &big_st, 220.0).0.ceil() + 10.0;
-            let (long, short) = change_text(percent);
-            let fits = [long, short].into_iter().find(|t| x + ui.c.measure(t, &style, 300.0).0.ceil() <= text_end);
-            if let Some(text) = fits {
+            let fits = change_text(percent, n == 0).into_iter().enumerate().find(|(_, t)| x + ui.c.measure(t, &style, 300.0).0.ceil() <= text_end);
+            if let Some((form, text)) = fits {
+                CHANGE_FORM.set(Some(form));
                 // Outfit's baseline sits 0.37 of the size under the middle.
                 let y = area.y + 32.0 + 0.37 * (big_st.size - style.size) - 8.0;
                 let swap = ui.swap(wid("screen.change"), stamp, &text);
@@ -262,7 +294,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
             next = Some(ScreenView::Today);
         }
     } else {
-        let text = format!("{} in {}7 days", fmt_dur(week_total), if weeks > 0 { "these " } else { "" });
+        let text = format!("{} {} week", fmt_dur(week_total), if weeks > 0 { "that" } else { "this" });
         let swap = ui.swap(wid("screen.line"), stamp, &text);
         if link(ui, "screen.week", area.x, area.y + 48.0, &text, palette::TEXT_DIM, true, swap) {
             next = Some(ScreenView::Week(weeks));
@@ -276,15 +308,18 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     for (i, &t) in totals.iter().enumerate() {
         let x = x0 + i as f32 * (bw + BAR_GAP);
         let column = Rect::new(x - BAR_GAP / 2.0, area.y, bw + BAR_GAP, column_h);
-        let resp = ui.button(wid_n("screen.day", i as u64), column);
+        // Only a day that counts can be pointed at.
+        let resp = counted[i].map(|_| ui.button(wid_n("screen.day", i as u64), column));
+        let pressed = resp.as_ref().is_some_and(|r| r.pressed);
         // The bar's values by its date, so midnight moves no other day's.
         let key = wid_n("screen.bar", day_of(i) as u64);
-        let lit = ui.wash(key, resp.hovered, false);
-        if resp.pressed || lit > 0.0 {
-            ui.c.fill_rrect(column.inset(1.0, 0.0), 6.0, Color::white(if resp.pressed { 0.14 } else { 0.08 * lit }));
+        let lit = ui.wash(key, resp.as_ref().is_some_and(|r| r.hovered), false);
+        if pressed || lit > 0.0 {
+            ui.c.fill_rrect(column.inset(1.0, 0.0), 6.0, Color::white(if pressed { 0.14 } else { 0.08 * lit }));
         }
         let is_today = day_of(i) == today;
-        if resp.clicked && day_of(i) >= first_kept {
+        let ahead = day_of(i) > today;
+        if resp.as_ref().is_some_and(|r| r.clicked) {
             // The selected bar again: its week, or today in this one. Today's:
             // today.
             next = Some(if is_today || (shown == Some(i) && weeks == 0) {
@@ -297,17 +332,19 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         }
         let h = (BAR_H_MAX * t as f32 / most as f32).max(if t > 0 { 3.0 } else { 2.0 });
         let selected = shown == Some(i) || (shown.is_none() && t > 0);
-        let (rest, hover) = if t > 0 { (0.32, 0.55) } else { (0.10, 0.22) };
+        // A day still to come is fainter than one with nothing.
+        let (rest, hover) = if t > 0 { (0.32, 0.55) } else if ahead { (0.05, 0.05) } else { (0.10, 0.22) };
         let plain = Color::white(rest + (hover - rest) * lit);
         let chosen = ui.fade(mkey(key, 2), f32::from(u8::from(selected)));
         let color = Color::lerp(plain, st.accent, chosen);
         let h = ui.slide(mkey(key, 3), h);
         ui.c.fill_rrect(Rect::new(x, base - h, bw, h), (bw / 2.0).min(3.0), color);
         let letter = &WEEKDAY_SHORT[weekday_from_days(day_of(i)) as usize % 7][..1];
-        let style = TextStyle::caption().center().color(if is_today { palette::TEXT } else { palette::TEXT_DIM });
+        let ink = if is_today { palette::TEXT } else if ahead { Color::white(0.30) } else { palette::TEXT_DIM };
+        let style = TextStyle::caption().center().color(ink);
         ui.c.text(letter, Rect::new(x - 4.0, base + 3.0, bw + 8.0, 14.0), &style);
     }
-    if older.is_some_and(|d| d < day_of(0)) && arrow(ui, "screen.prev", x0 - ARROW_GAP - ARROW_W, area.y, column_h, Icon::ChevronLeft) {
+    if older.is_some_and(|d| d < monday) && arrow(ui, "screen.prev", x0 - ARROW_GAP - ARROW_W, area.y, column_h, Icon::ChevronLeft) {
         next = Some(ScreenView::Week(weeks + 1));
     }
     if weeks > 0 && arrow(ui, "screen.next", area.right() - ARROW_W, area.y, column_h, Icon::ChevronRight) {
@@ -335,7 +372,8 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         let none = match view {
             ScreenView::Today => "Nothing counted yet today",
             ScreenView::Day(_) => "Nothing counted that day",
-            ScreenView::Week(_) => "Nothing counted in these 7 days",
+            ScreenView::Week(0) => "Nothing counted this week",
+            ScreenView::Week(_) => "Nothing counted that week",
         };
         ui.c.text(none, Rect::new(list.x, list.y + 20.0, list.w, 20.0), &TextStyle::body().center().color(palette::TEXT_DIM));
     } else {
@@ -450,10 +488,65 @@ mod tests {
         assert_eq!(current(day, today + 6, 90), day);
         assert_eq!(current(day, today + 89, 90), ScreenView::Today);
         assert_eq!(current(day, today - 1, 90), ScreenView::Today);
-        assert_eq!(current(ScreenView::Week(0), today, 7), ScreenView::Week(0));
-        assert_eq!(current(ScreenView::Week(1), today, 7), ScreenView::Today);
-        assert_eq!(current(ScreenView::Week(12), today, 90), ScreenView::Week(12));
-        assert_eq!(current(ScreenView::Week(13), today, 90), ScreenView::Today);
+    }
+
+    #[test]
+    fn a_week_is_there_while_its_sunday_is_kept() {
+        // 28 December 2026 is a Monday.
+        let monday = days_from_civil(2026, 12, 28);
+        for wd in 0..7 {
+            let today = monday + wd;
+            assert_eq!(current(ScreenView::Week(0), today, 7), ScreenView::Week(0), "day {wd}");
+            // Seven days kept: last week's stay reachable until its Sunday goes.
+            let last = if wd < 6 { ScreenView::Week(1) } else { ScreenView::Today };
+            assert_eq!(current(ScreenView::Week(1), today, 7), last, "day {wd}");
+            assert_eq!(current(ScreenView::Week(2), today, 7), ScreenView::Today, "day {wd}");
+        }
+        // Ninety kept, on the Monday: that day less 89 is the Wednesday of 13
+        // weeks back.
+        assert_eq!(current(ScreenView::Week(13), monday, 90), ScreenView::Week(13));
+        assert_eq!(current(ScreenView::Week(14), monday, 90), ScreenView::Today);
+    }
+
+    #[test]
+    fn the_picked_bar_is_the_days_weekday() {
+        let monday = days_from_civil(2026, 12, 28);
+        for wd in 0..7 {
+            let today = monday + wd;
+            assert_eq!(shown_bar(ScreenView::Today, today), Some(wd as usize));
+            assert_eq!(weeks_back(ScreenView::Today, today), 0);
+            assert_eq!(shown_bar(ScreenView::Week(0), today), None);
+            assert_eq!(weeks_back(ScreenView::Day(monday), today), 0, "this week's Monday");
+            assert_eq!(weeks_back(ScreenView::Day(monday - 1), today), 1, "the Sunday before it");
+            assert_eq!(weeks_back(ScreenView::Day(monday - 7), today), 1);
+            assert_eq!(weeks_back(ScreenView::Day(monday - 8), today), 2);
+        }
+    }
+
+    #[test]
+    fn sunday_turns_into_a_new_week() {
+        let sunday = days_from_civil(2027, 1, 3);
+        assert_eq!(shown_bar(ScreenView::Today, sunday), Some(6));
+        assert_eq!(shown_bar(ScreenView::Today, sunday + 1), Some(0));
+        // Picked on Sunday, it is in last week the next day.
+        let picked = ScreenView::Day(sunday);
+        assert_eq!(weeks_back(picked, sunday), 0);
+        assert_eq!(current(picked, sunday + 1, 7), picked);
+        assert_eq!(weeks_back(picked, sunday + 1), 1);
+        assert_eq!(shown_bar(picked, sunday + 1), Some(6));
+        // Which is yesterday, on the Monday.
+        assert_eq!(day_label(sunday, sunday + 1), "Yesterday");
+    }
+
+    #[test]
+    fn days_to_come_and_days_gone_do_not_count() {
+        let monday = days_from_civil(2026, 12, 28);
+        let thursday = monday + 3;
+        let got = week_days(monday, thursday - 89, thursday);
+        assert_eq!(got, [Some(monday), Some(monday + 1), Some(monday + 2), Some(thursday), None, None, None]);
+        // Seven kept: last week's first days have left.
+        let got = week_days(monday - 7, thursday - 6, thursday);
+        assert_eq!(got, [None, None, None, None, Some(monday - 3), Some(monday - 2), Some(monday - 1)]);
     }
 
     #[test]
