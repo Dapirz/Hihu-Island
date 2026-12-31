@@ -110,8 +110,78 @@ impl JaDict {
                 after_prefix = class == 'F';
             }
         }
+        fix_readings(&mut words);
         words
     }
+}
+
+/// Words the dictionary reads wrongly for lyrics: the word, its reading there
+/// and the one it gets. Kana after the word (a joined ending) stays.
+const MISREAD: &[(&str, &str, &str)] = &[
+    ("宝物", "ほうもつ", "たからもの"),
+    ("入ろ", "にゅうろ", "はいろ"),
+    ("辛く", "からく", "つらく"),
+    ("正しく", "まさしく", "ただしく"),
+];
+
+/// Put right what the dictionary reads wrongly in lyrics ([`MISREAD`], and
+/// the words whose reading hangs on their neighbours). Fixed here: the
+/// dictionary is a published file.
+fn fix_readings(words: &mut Vec<Word>) {
+    // 角から is one adverb in the dictionary (kakukara): the corner, and from.
+    for i in (0..words.len()).rev() {
+        if words[i].display == "角から" && words[i].yomi == "かくから" {
+            words[i].display = "角".into();
+            words[i].yomi = "かど".into();
+            words.insert(i + 1, Word { display: "から".into(), yomi: String::new(), phrase_start: false, class: 'P' });
+        }
+    }
+    for i in 0..words.len() {
+        let (before, rest) = words.split_at_mut(i);
+        let Some((word, after)) = rest.split_first_mut() else { break };
+        let prev = before.last();
+        for (display, wrong, right) in MISREAD {
+            let kana_after = word.display.strip_prefix(display).is_some_and(|e| e.chars().all(is_kana));
+            if let Some(end) = word.yomi.strip_prefix(wrong).filter(|_| kana_after) {
+                word.yomi = format!("{right}{end}");
+            }
+        }
+        match (word.display.as_str(), word.yomi.as_str()) {
+            // 君 after a noun is "you", not the honorific, except after a
+            // name in katakana.
+            ("君", "くん") if !prev.is_some_and(|p| ends_in_katakana(&p.display)) => {
+                word.yomi = "きみ".into();
+                word.phrase_start = true;
+                word.class = 'N';
+            }
+            // 僕等 bokura, not bokutou.
+            ("等", "とう") if prev.is_some_and(|p| matches!(p.display.as_str(), "僕" | "俺" | "我" | "君" | "奴" | "彼" | "私" | "貴方" | "お前")) => {
+                word.yomi = "ら".into();
+                if let Some(we) = before.last_mut().filter(|p| p.display == "我") {
+                    we.yomi = "われ".into();
+                }
+            }
+            // The old verb 晴る.
+            ("晴", "はれ") if after.first().is_some_and(|n| n.display.starts_with('る')) => word.yomi = "は".into(),
+            // 水面下 keeps すいめん.
+            ("水面", "すいめん") if !after.first().is_some_and(|n| n.display.starts_with('下')) => word.yomi = "みなも".into(),
+            // 体ん中, inside.
+            ("中", "ちゅう") if prev.is_some_and(|p| p.display == "ん") => word.yomi = "なか".into(),
+            _ => {}
+        }
+        // 行って is "go" (itte), unless something is carried out: …を行って.
+        if word.display.starts_with("行っ") {
+            let object = before.iter().rev().find(|p| !p.display.trim().is_empty()).is_some_and(|p| p.class == 'P' && p.display == "を");
+            if let Some(end) = word.yomi.strip_prefix("おこなっ").filter(|_| !object) {
+                word.yomi = format!("いっ{end}");
+            }
+        }
+    }
+}
+
+/// Whether `s` ends as a word in katakana does, long marks aside.
+fn ends_in_katakana(s: &str) -> bool {
+    s.chars().rev().find(|&c| c != 'ー' && c != 'ｰ').is_some_and(|c| matches!(c, '\u{30A1}'..='\u{30FA}' | '\u{FF66}'..='\u{FF9D}'))
 }
 
 /// Counters whose sound changes after a number, and how they read after さん,
@@ -303,6 +373,39 @@ mod tests {
         assert_eq!(roman("貴女の声"), "anata no koe");
         assert_eq!(roman("違くて"), "chigakute");
         assert_eq!(roman("碧い海"), "aoi umi");
+    }
+
+    #[test]
+    fn readings_the_dictionary_gets_wrong() {
+        let reads = |line: &str, word: &str| dict().readings(line).into_iter().filter(|w| w.0.starts_with(word)).map(|w| w.1).collect::<Vec<_>>();
+        assert_eq!(roman("今君と歩く"), "ima kimi to aruku");
+        assert_eq!(roman("今日君に"), "kyou kimi ni");
+        assert_eq!(reads("カナ君", "君"), ["くん"]);
+        assert_eq!(reads("ハナー君", "君"), ["くん"]);
+        assert_eq!(reads("田中くん", "く"), [""]);
+        assert_eq!(roman("諸君"), "shokun");
+        assert_eq!(roman("宝物を"), "takaramono wo");
+        assert_eq!(roman("水面に"), "minamo ni");
+        assert_eq!(reads("水面下で", "水面"), ["すいめん"]);
+        assert_eq!(roman("入ろう"), "hairou");
+        assert_eq!(roman("入ろ"), "hairo");
+        assert_eq!(roman("僕等の"), "bokura no");
+        assert_eq!(roman("お前等"), "omaera");
+        assert_eq!(roman("我等の"), "warera no");
+        assert_eq!(roman("高等"), "koutou");
+        assert_eq!(roman("晴る空"), "haru sora");
+        assert_eq!(roman("晴れた"), "hareta");
+        assert_eq!(reads("体ん中燃えて", "中"), ["なか"]);
+        assert_eq!(roman("学校へ行って"), "gakkou e itte");
+        assert_eq!(roman("すぐに行った"), "sugu ni itta");
+        assert_eq!(reads("仕事を行って", "行っ"), ["おこなって"]);
+        assert_eq!(reads("仕事を 行った", "行っ"), ["おこなった"]);
+        assert_eq!(roman("角から"), "kado kara");
+        assert_eq!(roman("辛くて"), "tsurakute");
+        assert_eq!(roman("辛くない"), "tsurakunai");
+        assert_eq!(roman("正しく"), "tadashiku");
+        assert_eq!(roman("強いられる"), "shiirareru");
+        assert_eq!(roman("強い"), "tsuyoi");
     }
 
     #[test]
