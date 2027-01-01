@@ -3,10 +3,22 @@
 
 use super::*;
 use super::clipboard::CLIP_FAILED;
+use crate::services::power::DisplayState;
 
 const WM_WTSSESSION_CHANGE_: u32 = 0x02B1;
 const WTS_SESSION_LOCK_: usize = 7;
 const WTS_SESSION_UNLOCK_: usize = 8;
+
+/// How long after the display is fully on again a brightness change is still
+/// Windows putting its level back.
+const BRIGHTNESS_WAKE_S: f64 = 2.0;
+
+/// Whether a reported brightness is a change someone should hear about: not
+/// the first report, not the same level, and not Windows' own dimming and
+/// restoring around the display going off.
+fn brightness_pops(was: Option<u8>, pct: u8, lit: bool, since_wake: f64) -> bool {
+    was.is_some_and(|w| w != pct) && lit && since_wake >= BRIGHTNESS_WAKE_S
+}
 
 
 impl App {
@@ -69,16 +81,33 @@ impl App {
                     // Plugging in or out changes the brightness too: the
                     // charger's pop-up stays.
                     let charging = self.st.hud.as_ref().is_some_and(|h| matches!(h.kind, HudKind::Charging { .. }) && h.until > self.st.now);
-                    if was.is_some_and(|w| w != pct) && self.st.settings.hud_brightness && !charging {
-                        self.st.show_hud(HudKind::Brightness { percent: pct }, 1.6);
-                        self.sync_fullscreen_hud();
-                        self.request_frame();
+                    if let Some(was) = was.filter(|&w| w != pct && self.st.settings.hud_brightness && !charging) {
+                        if brightness_pops(Some(was), pct, self.display_lit, self.st.now - self.display_woke) {
+                            self.st.show_hud(HudKind::Brightness { percent: pct }, 1.6);
+                            self.sync_fullscreen_hud();
+                            self.request_frame();
+                        } else {
+                            let why = if self.display_off {
+                                "display off"
+                            } else if !self.display_lit {
+                                "display dimmed"
+                            } else {
+                                "display just woke"
+                            };
+                            pinfo!("brightness: {was} -> {pct} by itself ({why}), no pop-up");
+                        }
                     }
                     return Some(LRESULT(1));
                 }
-                if let Some(on) = services::power::display_state_change(wp, lp) {
-                    self.display_off = !on;
-                    if on {
+                if let Some(display) = services::power::display_state_change(wp, lp) {
+                    self.display_off = display == DisplayState::Off;
+                    let lit = display == DisplayState::On;
+                    // Windows also reports "on" when asked at start: no wake.
+                    if lit && !self.display_lit {
+                        self.display_woke = self.st.now;
+                    }
+                    self.display_lit = lit;
+                    if !self.display_off {
                         services::keys::reinstall();
                     }
                     self.screen_presence();
@@ -376,4 +405,20 @@ pub(super) fn power_note(p: &PowerState) -> String {
         (true, false) => "on battery",
     };
     format!("{source}, battery saver {}", if p.saver { "on" } else { "off" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brightness_pops_only_for_a_change_by_hand() {
+        let never = f64::INFINITY;
+        assert!(!brightness_pops(None, 50, true, never), "the first report");
+        assert!(!brightness_pops(Some(50), 50, true, never), "the same level");
+        assert!(!brightness_pops(Some(50), 10, false, never), "off or dimmed");
+        assert!(!brightness_pops(Some(10), 50, true, 0.5), "just woke");
+        assert!(brightness_pops(Some(10), 50, true, 3.0));
+        assert!(brightness_pops(Some(10), 50, true, never), "never woke");
+    }
 }

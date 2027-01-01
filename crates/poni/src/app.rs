@@ -583,6 +583,11 @@ pub struct App {
     /// Session locked / display off: pause ambient animation.
     session_locked: bool,
     display_off: bool,
+    /// The display is fully on (neither off nor dimmed), and when it last
+    /// got there from one of those (mono seconds): Windows changes the
+    /// brightness by itself around that, which is no news.
+    display_lit: bool,
+    display_woke: f64,
     tray_retries: u32,
     /// Content of the previous mode, fading out while the outline morphs:
     /// (mode, start time, its geometry, the opacity it fades from).
@@ -826,6 +831,8 @@ impl App {
             page_switch_t: 0.0,
             session_locked: false,
             display_off: false,
+            display_lit: true,
+            display_woke: f64::NEG_INFINITY,
             tray_retries: 0,
             outgoing: None,
             page_anim: None,

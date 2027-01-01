@@ -78,9 +78,17 @@ pub fn brightness_change(wp: WPARAM, lp: LPARAM) -> Option<u8> {
     Some(v.min(100) as u8)
 }
 
-/// For `WM_POWERBROADCAST`: `Some(display_on)` when the message reports a
-/// console display state change (0 = off, 1 = on, 2 = dimmed counts as on).
-pub fn display_state_change(wp: WPARAM, lp: LPARAM) -> Option<bool> {
+/// The console display, as Windows reports it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DisplayState {
+    Off,
+    On,
+    Dimmed,
+}
+
+/// For `WM_POWERBROADCAST`: the new state when the message reports a console
+/// display state change (0 = off, 2 = dimmed, anything else is on).
+pub fn display_state_change(wp: WPARAM, lp: LPARAM) -> Option<DisplayState> {
     if wp.0 as u32 != PBT_POWERSETTINGCHANGE || lp.0 == 0 {
         return None;
     }
@@ -91,5 +99,9 @@ pub fn display_state_change(wp: WPARAM, lp: LPARAM) -> Option<bool> {
         return None;
     }
     let v = unsafe { std::ptr::read_unaligned(s.Data.as_ptr() as *const u32) };
-    Some(v != 0)
+    Some(match v {
+        0 => DisplayState::Off,
+        2 => DisplayState::Dimmed,
+        _ => DisplayState::On,
+    })
 }
