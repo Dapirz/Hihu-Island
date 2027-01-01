@@ -27,6 +27,7 @@ mod romanize_compare;
 pub mod secret;
 pub mod snip;
 pub mod sound;
+pub mod toast_click;
 pub mod update;
 pub mod wpndb;
 pub mod notifications;

@@ -24,6 +24,8 @@ const SQLITE_ROW: i32 = 100;
 const SQLITE_OPEN_READONLY: i32 = 0x0000_0001;
 /// The largest picture read (bytes): a sender's photo is a few KB.
 const MAX_IMAGE: u64 = 4 << 20;
+/// The largest toast XML read (bytes): Windows' own limit is a few KB.
+const MAX_PAYLOAD: i32 = 256 << 10;
 
 struct Sqlite {
     open: unsafe extern "system" fn(*const u8, *mut Db, i32, *const u8) -> i32,
@@ -63,7 +65,7 @@ fn sqlite() -> Option<&'static Sqlite> {
 }
 
 /// Notification `id`'s toast XML, from Windows' database.
-fn payload(id: u32) -> Option<String> {
+pub(crate) fn payload(id: u32) -> Option<String> {
     let sql = sqlite()?;
     let path = std::env::var_os("LOCALAPPDATA")?;
     let path = std::path::Path::new(&path).join("Microsoft\\Windows\\Notifications\\wpndatabase.db");
@@ -85,7 +87,7 @@ fn payload(id: u32) -> Option<String> {
             if (sql.step)(stmt) == SQLITE_ROW {
                 let p = (sql.column_blob)(stmt, 0) as *const u8;
                 let n = (sql.column_bytes)(stmt, 0);
-                if !p.is_null() && n > 0 {
+                if !p.is_null() && n > 0 && n <= MAX_PAYLOAD {
                     out = Some(String::from_utf8_lossy(std::slice::from_raw_parts(p, n as usize)).into_owned());
                 }
             }
@@ -112,15 +114,46 @@ pub fn sender_picture_path(xml: &str) -> Option<std::path::PathBuf> {
     None
 }
 
-fn attr(tag: &str, name: &str) -> Option<String> {
-    let key = format!("{name}=\"");
-    let i = tag.find(&key)? + key.len();
-    let j = tag[i..].find('"')? + i;
-    Some(unescape(&tag[i..j]))
+/// The element `s` starts with, up to its closing `>`: one inside a quoted
+/// value doesn't end it. None when it never closes.
+pub(crate) fn element_tag(s: &str) -> Option<&str> {
+    let mut quote = None;
+    let end = s.find(|c: char| {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None => return c == '>',
+        }
+        false
+    })?;
+    Some(&s[..end])
 }
 
-/// XML's five entities decoded in one pass, so "&amp;quot;" becomes
-/// "&quot;" and stays that, not a quote mark.
+/// A toast's own `<toast ...` element.
+pub(crate) fn toast_tag(xml: &str) -> Option<&str> {
+    let (i, _) = xml.match_indices("<toast").find(|(i, m)| xml[i + m.len()..].starts_with(|c: char| c.is_whitespace() || matches!(c, '>' | '/')))?;
+    element_tag(&xml[i..])
+}
+
+/// Attribute `name` of an element ([`element_tag`]), in either kind of
+/// quotes. Read one by one, so a name inside another's value isn't taken.
+pub(crate) fn attr(tag: &str, name: &str) -> Option<String> {
+    let mut rest = &tag[tag.find(char::is_whitespace)?..];
+    loop {
+        let (key, after) = rest.split_once('=')?;
+        let after = after.trim_start();
+        let quote = after.chars().next().filter(|&c| matches!(c, '"' | '\''))?;
+        let (value, next) = after[1..].split_once(quote)?;
+        if key.trim() == name {
+            return Some(unescape(value));
+        }
+        rest = next;
+    }
+}
+
+/// XML's entities (the five named, and characters by number) decoded in one
+/// pass, so "&amp;quot;" becomes "&quot;" and stays that, not a quote mark.
 fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -128,10 +161,10 @@ fn unescape(s: &str) -> String {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
         let hit = [("&amp;", '&'), ("&quot;", '"'), ("&apos;", '\''), ("&lt;", '<'), ("&gt;", '>')].into_iter().find(|(e, _)| rest.starts_with(e));
-        match hit {
-            Some((e, c)) => {
+        match hit.map(|(e, c)| (e.len(), c)).or_else(|| numbered(rest)) {
+            Some((len, c)) => {
                 out.push(c);
-                rest = &rest[e.len()..];
+                rest = &rest[len..];
             }
             None => {
                 out.push('&');
@@ -141,6 +174,18 @@ fn unescape(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// A character by number at the start of `s` ("&#10;", "&#xA;"), and how
+/// long it is written.
+fn numbered(s: &str) -> Option<(usize, char)> {
+    let body = s.strip_prefix("&#")?;
+    let (digits, _) = body.split_at(body.find(';').filter(|&n| n <= 8)?);
+    let n = match digits.strip_prefix('x') {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => digits.parse(),
+    };
+    Some((digits.len() + 3, char::from_u32(n.ok()?)?))
 }
 
 /// A picture on this PC: a Windows path, or a file:/// address of one.
@@ -196,8 +241,7 @@ pub fn launch_uri(id: u32, app_id: &str) -> Option<String> {
 /// it's refused, None when the toast opens no address. `owner` says which
 /// app Windows has a scheme belong to.
 fn protocol_launch(xml: &str, app_id: &str, owner: impl FnOnce(&str) -> Option<String>) -> Option<Result<String, String>> {
-    let i = xml.find("<toast")?;
-    let tag = &xml[i..i + xml[i..].find('>')?];
+    let tag = toast_tag(xml)?;
     if attr(tag, "activationType")?.trim() != "protocol" {
         return None;
     }

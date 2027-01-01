@@ -105,7 +105,9 @@ pub fn open_notification_settings() {
 /// A notification's Open (asynchronously), where Windows would take you on
 /// a click: the address its toast opens (Windows Security's
 /// "windowsdefender://...", or one in the sending app's own scheme, as
-/// Snipping Tool's; `wpndb::launch_uri`), else the app with this
+/// Snipping Tool's; `wpndb::launch_uri`), else the app's toast activator
+/// told what was clicked (`toast_click`, so a chat opens as that chat),
+/// else the app with this
 /// AppUserModelID the way Start opens it, through the Apps folder. An id
 /// that isn't an app there (Windows' own senders, "Windows.SystemToast.*")
 /// opens nothing: explorer would show an empty folder. Only an id made of
@@ -125,6 +127,9 @@ pub fn open_notification(app_id: &str, id: u32) {
             // The scheme only: the rest may name the user's files.
             let scheme = uri.split(':').next().unwrap_or_default();
             crate::pwarn!("open notification's address failed ({}): scheme {}", r.0 as isize, for_log(scheme));
+        }
+        if crate::services::toast_click::activate(&app_id, id) {
+            return;
         }
         let args = format!("shell:AppsFolder\\{app_id}");
         let item: windows::core::Result<IShellItem> = unsafe { SHCreateItemFromParsingName(&HSTRING::from(args.as_str()), None) };

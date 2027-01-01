@@ -94,7 +94,7 @@ pub fn old_apple_music_paths() -> [PathBuf; 2] {
     [cache_dir().join("apple-music-token.bin"), cache_dir().join("apple-music-web.json")]
 }
 
-fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};

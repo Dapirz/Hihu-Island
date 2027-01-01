@@ -47,7 +47,7 @@ Keep it light (see AGENTS.md): nothing runs at rest unless its feature is on.
 | `pages/` | the open island, one file per page (`card.rs` and `scroll.rs` are helpers) |
 | `gfx.rs`, `ui.rs`, `island.rs`, `window.rs`, `icons.rs`, `logo.rs`, `clock.rs` | rendering, widgets, the outline, windows and the frame clock |
 | `settings_window.rs`, `settings_host.rs` | the Settings window's content, and its window |
-| `services/` | everything that talks to Windows or the network |
+| `services/` | everything that talks to Windows or the network (among them `wpndb.rs`, Windows' notification database, and `toast_click.rs`, a clicked notification handed to its app) |
 | `screentime.rs`, `player.rs` | Screen time's tracker; finding the playing app's window |
 | `tray.rs`, `dragdrop.rs`, `shell.rs`, `autostart.rs`, `paths.rs` | OS integration |
 | `plog.rs`, `png.rs`, `version.rs`, `selftest.rs` | log, PNG writer, build label, self-test |
