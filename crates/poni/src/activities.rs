@@ -2157,7 +2157,7 @@ mod tests {
             st.settings.song_title_stays = false;
             st.ui.peek_until = f64::NEG_INFINITY;
             let g = geom(&media, &st);
-            assert!(g.w <= 160.0 && g.h == 40.0, "{} x {}", g.w, g.h);
+            assert!(g.w <= 160.0 && g.h == 34.0, "{} x {}", g.w, g.h);
         }
         // A browser's stays compact even set to show a song's title all along.
         let mut tab = playing(Some(lrc));
@@ -2166,12 +2166,12 @@ mod tests {
         tab.settings.music_two_rows = true;
         tab.settings.song_title_stays = true;
         tab.ui.peek_until = f64::NEG_INFINITY;
-        assert_eq!(geom(&media, &tab).h, 40.0, "one row for a browser");
+        assert_eq!(geom(&media, &tab).h, 34.0, "one row for a browser");
         // An app's song that sings still gets its two rows.
         let mut sung = playing(Some(lrc));
         sung.settings.music_two_rows = true;
         assert!(crate::pill::lyric::sings(&sung));
-        assert!(geom(&media, &sung).h >= 60.0);
+        assert!(geom(&media, &sung).h >= 48.0);
     }
 
     #[test]

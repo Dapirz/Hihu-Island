@@ -38,14 +38,14 @@ const W_STEP: f32 = 8.0;
 const PAD: f32 = 16.0;
 /// Two rows and the progress bar; a song sung with readings under its
 /// lines needs a little more for the second row.
-const H: f32 = 60.0;
-const H_READS: f32 = 74.0;
+const H: f32 = 48.0;
+const H_READS: f32 = 62.0;
 /// One row (and the progress bar) while there's nothing to show under it:
 /// a song without lyrics (or from a browser) whose title shows only for a
 /// moment. Then the island is only as wide as that row: the art, the time
 /// (this wide, 24-hour or 12-hour), the network group and the bars, with
 /// this much between them, and never narrower than [`MIN_W_ONE`].
-const H_ONE: f32 = 40.0;
+const H_ONE: f32 = 34.0;
 const CLOCK_W_24H: f32 = 44.0;
 const CLOCK_W_12H: f32 = 64.0;
 const GAP: f32 = 8.0;
@@ -53,10 +53,10 @@ const MIN_W_ONE: f32 = 120.0;
 const RADIUS_ONE: f32 = 16.0;
 const RADIUS: f32 = 20.0;
 /// The first row's middle, from the top.
-const ROW1_Y: f32 = 16.0;
+const ROW1_Y: f32 = 15.0;
 /// The second row's middle, from the top (and with readings).
-const ROW2_Y: f32 = 38.0;
-const ROW2_Y_READS: f32 = 45.0;
+const ROW2_Y: f32 = 32.0;
+const ROW2_Y_READS: f32 = 39.5;
 const ART: f32 = 20.0;
 const EQ_W: f32 = 18.0;
 const EQ_H: f32 = 14.0;
@@ -94,6 +94,14 @@ pub fn ground(s: &poni_core::settings::Settings, expanded: bool) -> Color {
     Color::black(if expanded { alpha_open(s) } else { alpha_closed(s) })
 }
 
+/// The two-row island's height and its second row's middle. Lyric sizes
+/// above 14 push that row down, clear of the art, and the island with it.
+fn rows(reads: bool, lyrics_size: u32) -> (f32, f32) {
+    let grow = lyrics_size.saturating_sub(14) as f32 * 0.75;
+    let (h, y) = if reads { (H_READS, ROW2_Y_READS) } else { (H, ROW2_Y) };
+    (h + grow, y + grow)
+}
+
 /// The music island's size.
 pub fn media_geom(st: &AppState) -> Geom {
     let text = (crate::pill::media::fit_w() - MIDDLE_SIDES).max(0.0);
@@ -101,7 +109,7 @@ pub fn media_geom(st: &AppState) -> Geom {
     if !crate::pill::media::shows_song(st) {
         return Geom::new(one_row_w(st), H_ONE, RADIUS_ONE);
     }
-    let h = if crate::pill::lyric::reads(st) { H_READS } else { H };
+    let h = rows(crate::pill::lyric::reads(st), st.settings.lyrics_size).0;
     Geom::new(w, h, RADIUS)
 }
 
@@ -149,7 +157,7 @@ pub fn draw_media(ui: &mut Ui, st: &mut AppState, body: Rect) {
     }
     ui.c.unclip();
     // Row two: the line being sung, or the song.
-    let row_y = body.y + if reads { ROW2_Y_READS } else { ROW2_Y };
+    let row_y = body.y + rows(reads, st.settings.lyrics_size).1;
     let row_h = crate::pill::media::height(st);
     let row = Rect::new(body.x, row_y - row_h / 2.0, body.w, row_h);
     let alpha = if playing { 1.0 } else { crate::pill::media::PAUSED_TEXT };
@@ -166,5 +174,19 @@ pub fn draw_media(ui: &mut Ui, st: &mut AppState, body: Rect) {
             let fill = Rect::new(track.x, track.y, (track.w * done).max(BAR_H), BAR_H);
             ui.c.fill_rrect(fill, BAR_H / 2.0, color.mul_alpha(if playing { 1.0 } else { 0.5 }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn big_lyrics_make_the_two_rows_taller() {
+        let heights = |size| (rows(false, size).0, rows(true, size).0);
+        assert_eq!(heights(11), (48.0, 62.0));
+        assert_eq!(heights(13), (48.0, 62.0));
+        assert_eq!(heights(14), (48.0, 62.0));
+        assert_eq!(heights(18), (51.0, 65.0));
     }
 }

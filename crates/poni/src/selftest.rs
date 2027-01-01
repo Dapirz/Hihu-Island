@@ -2520,11 +2520,12 @@ impl SelfTest {
         self.checks.push(check("quick-clicks-repeat", view == ScreenView::Week(2), format!("{view:?} after two quick presses")));
         self.apply(app, Scene::Page(PageKind::Today));
         app.st.ui.cal_month = None;
+        twice(app, wid("today.next"));
+        // Read after the frames: until then the clock is the last scene's.
         let (y, m) = (app.st.local.year, app.st.local.month);
         let next = if m >= 11 { (y + 1, m - 10) } else { (y, m + 2) };
-        twice(app, wid("today.next"));
         let month = app.st.ui.cal_month;
-        self.checks.push(check("quick-clicks-month", month == Some(next), format!("{month:?} after two quick presses, want {next:?}")));
+        self.checks.push(check("quick-clicks-month", month == Some(next), format!("{month:?} after two quick presses from {y}-{m}, want {next:?}")));
         app.st.ui.cal_month = None;
         self.apply(app, Scene::TimerIdle);
         let len = app.st.store.timer_min;
@@ -3736,14 +3737,14 @@ impl SelfTest {
             // No synced lyrics: no line; the two-row themes rest in one short row.
             let body = app.island_body();
             let sings = crate::pill::lyric::sings(&app.st);
-            let small = !crate::smoke::two_rows(&app.st) || (body.w <= 160.0 && body.h <= 40.5);
+            let small = !crate::smoke::two_rows(&app.st) || (body.w <= 160.0 && body.h <= 34.5);
             checks.push(check("browser-compact", !sings && small, format!("sings {sings}, {:.0}x{:.0} DIP", body.w, body.h)));
         }
         if scene == Scene::BrowserLyric {
             // The line sung from a browser; the two-row themes grow for it.
             let body = app.island_body();
             let sings = crate::pill::lyric::sings(&app.st);
-            let tall = !crate::smoke::two_rows(&app.st) || body.h >= 59.5;
+            let tall = !crate::smoke::two_rows(&app.st) || body.h >= 47.5;
             checks.push(check("browser-sings", sings && tall, format!("sings {sings}, {:.0}x{:.0} DIP", body.w, body.h)));
         }
         if matches!(scene, Scene::LyricsOther | Scene::LyricsOtherLooking) {
